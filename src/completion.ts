@@ -213,8 +213,8 @@ const workflowWatcher = (runId: string, workflowRunId: string, startedAt: number
       if (outcome) return Option.some(outcome);
       const detail = workflowDetail(read.success.run);
       if (detail !== shown) {
-        shown = detail;
         yield* store.updateRun(runId, { detail });
+        shown = detail;
       }
       return Option.none<TurnOutcome>();
     }).pipe(retryDefects(at));
