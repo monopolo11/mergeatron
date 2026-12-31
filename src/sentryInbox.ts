@@ -115,7 +115,7 @@ export const makeSentryInbox = (instance: SentryInstance, settings: Effect.Effec
         // A project created since the list was cached.
         if (found.includes(undefined)) found = find(yield* loadProjects);
         const missing = slugs.filter((_, index) => !found[index]);
-        if (missing.length > 0) return yield* Effect.fail(failed(`no Sentry project ${missing.join(", ")} in ${instance.org}`));
+        if (missing.length > 0) return yield* failed(`no Sentry project ${missing.join(", ")} in ${instance.org}`);
         return found.map((project) => project!.id);
       });
 
@@ -178,27 +178,26 @@ export const makeSentryInbox = (instance: SentryInstance, settings: Effect.Effec
 
     const shape: SentryInboxShape = {
       instance,
-      fetch: () =>
-        Effect.gen(function* () {
-          const { sentryFilters: current, sentryLimit } = yield* settings;
-          const [user, ids] = yield* Effect.all([me, projectIds(current.projects)], { concurrency: "unbounded" });
-          const issues = yield* loadIssues(
-            {
-              query: sentryQuery(current.tags),
-              // -1 is every project the token can see; without it Sentry picks the user's own projects.
-              project: ids.length > 0 ? ids : ["-1"],
-              environment: current.environments,
-              statsPeriod: PERIOD,
-              sort: "date",
-              // No `collapse=stats`: it also drops firstSeen, lastSeen, count and userCount, which every item needs.
-            },
-            sentryLimit,
-          );
-          const tags = yield* Effect.forEach(issues, issueTags, { concurrency: 5 });
-          const polled = new Set(issues.map((issue) => issue.id));
-          for (const id of knownTags.keys()) if (!polled.has(id)) knownTags.delete(id);
-          return { login: user?.name || user?.email || null, items: issues.map((issue, index) => sentryItem(issue, user?.id ?? null, tags[index]!)) };
-        }).pipe(Effect.withSpan("sentry.inbox.fetch")),
+      fetch: Effect.fn("sentry.inbox.fetch")(function* () {
+        const { sentryFilters: current, sentryLimit } = yield* settings;
+        const [user, ids] = yield* Effect.all([me, projectIds(current.projects)], { concurrency: "unbounded" });
+        const issues = yield* loadIssues(
+          {
+            query: sentryQuery(current.tags),
+            // -1 is every project the token can see; without it Sentry picks the user's own projects.
+            project: ids.length > 0 ? ids : ["-1"],
+            environment: current.environments,
+            statsPeriod: PERIOD,
+            sort: "date",
+            // No `collapse=stats`: it also drops firstSeen, lastSeen, count and userCount, which every item needs.
+          },
+          sentryLimit,
+        );
+        const tags = yield* Effect.forEach(issues, issueTags, { concurrency: 5 });
+        const polled = new Set(issues.map((issue) => issue.id));
+        for (const id of knownTags.keys()) if (!polled.has(id)) knownTags.delete(id);
+        return { login: user?.name || user?.email || null, items: issues.map((issue, index) => sentryItem(issue, user?.id ?? null, tags[index]!)) };
+      }),
 
       /** Sentry has no labels; issues carry their level instead. */
       labels: () => Effect.succeed(LEVELS.map((name): InboxLabel => ({ name, scope: null }))),
@@ -277,7 +276,7 @@ export const sentryTransport = (config: SentryConfig): Effect.Effect<SentryReque
       );
       const body = (yield* response.json.pipe(Effect.orElseSucceed(() => null))) as { detail?: string } | null;
       if (response.status < 200 || response.status >= 300 || body === null) {
-        return yield* Effect.fail(failed(`Sentry API /api/0/${path} failed: ${body?.detail ?? response.status}`));
+        return yield* failed(`Sentry API /api/0/${path} failed: ${body?.detail ?? response.status}`);
       }
       return { data: body, next: nextCursor(response.headers["link"] ?? null) };
     }).pipe(Effect.catchTag("HttpClientError", (error) => Effect.fail(failed(`Sentry API failed: ${error.message}`)))) as never,

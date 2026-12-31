@@ -1,0 +1,25 @@
+# Checks a pull request before it merges: every merge to main is released (see release.yml).
+name: Check
+
+on: pull_request
+
+permissions:
+  contents: read
+
+concurrency:
+  group: check-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@v2
+      - run: bun install --frozen-lockfile
+      - name: Types and Effect rules
+        run: bun run check
+      - name: Tests
+        run: bun test

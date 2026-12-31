@@ -50,15 +50,13 @@ export const requestReview = Effect.fn("review.request")(function* (ask: ReviewA
   const pr = yield* parsePullRequest(ask.prUrl);
   const existing = yield* store.getReviewRequest(pr.repo, pr.number);
   if (existing) {
-    return yield* Effect.fail(
-      new ReviewRequestError({
-        message: `${pr.repo}#${pr.number} was already sent for review (round ${existing.round}, ${existing.permalink ?? existing.channel}). Use request_second_pass.`,
-      }),
-    );
+    return yield* new ReviewRequestError({
+      message: `${pr.repo}#${pr.number} was already sent for review (round ${existing.round}, ${existing.permalink ?? existing.channel}). Use request_second_pass.`,
+    });
   }
   const settings = yield* store.getSettings();
   const channel = ask.channel ?? settings.reviewChannel;
-  if (!channel) return yield* Effect.fail(new ReviewRequestError({ message: "No channel: pass `channel`, or set a review channel in the orchestrator's Settings." }));
+  if (!channel) return yield* new ReviewRequestError({ message: "No channel: pass `channel`, or set a review channel in the orchestrator's Settings." });
 
   yield* assertChannelAllowed(channel);
 
@@ -85,7 +83,7 @@ export const requestSecondPass = Effect.fn("review.secondPass")(function* (ask: 
   const pulls = yield* PullRequests;
   const pr = yield* parsePullRequest(ask.prUrl);
   const request = yield* store.getReviewRequest(pr.repo, pr.number);
-  if (!request) return yield* Effect.fail(new ReviewRequestError({ message: `${pr.repo}#${pr.number} has not been sent for review yet. Use request_review first.` }));
+  if (!request) return yield* new ReviewRequestError({ message: `${pr.repo}#${pr.number} has not been sent for review yet. Use request_review first.` });
   const settings = yield* store.getSettings();
 
   const ctx = yield* pulls.details({ repo: pr.repo, pr_url: request.prUrl, pr_number: pr.number });
@@ -118,10 +116,10 @@ export const markMerged = Effect.fn("review.markMerged")(function* (prUrl: strin
   const pulls = yield* PullRequests;
   const pr = yield* parsePullRequest(prUrl);
   const request = yield* store.getReviewRequest(pr.repo, pr.number);
-  if (!request) return yield* Effect.fail(new ReviewRequestError({ message: `${pr.repo}#${pr.number} was not sent for review with request_review, so there is no thread to mark.` }));
+  if (!request) return yield* new ReviewRequestError({ message: `${pr.repo}#${pr.number} was not sent for review with request_review, so there is no thread to mark.` });
   const merged = yield* pulls.merged(pr.repo, pr.number);
-  if (merged === null) return yield* Effect.fail(new ReviewRequestError({ message: `Could not check whether ${pr.repo}#${pr.number} is merged: the gh CLI failed (see the orchestrator log).` }));
-  if (!merged) return yield* Effect.fail(new ReviewRequestError({ message: `${pr.repo}#${pr.number} is not merged yet. Call mark_merged after it merges.` }));
+  if (merged === null) return yield* new ReviewRequestError({ message: `Could not check whether ${pr.repo}#${pr.number} is merged: the gh CLI failed (see the orchestrator log).` });
+  if (!merged) return yield* new ReviewRequestError({ message: `${pr.repo}#${pr.number} is not merged yet. Call mark_merged after it merges.` });
 
   yield* slack.react({ channel: request.channel, ts: request.threadTs, thread: request.threadTs }, MERGED_REACTION);
   yield* log.info("marked merged", { pr: request.prUrl, channel: request.channel, ts: request.threadTs });

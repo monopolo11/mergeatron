@@ -112,48 +112,46 @@ export type LinearQuery = <T>(query: string, variables?: Record<string, unknown>
 
 export function makeLinearInbox(query: LinearQuery): InboxSourceClient {
   return {
-    fetch: () =>
-      Effect.gen(function* () {
-        const mine = yield* query<MineResult>(MINE_QUERY);
-        const now = yield* Clock.currentTimeMillis;
-        const me = mine.viewer.id;
-        const items = new Map<string, PolledItem>();
-        for (const issue of mine.issues.nodes) {
-          const reasons: InboxReason[] = [];
-          if (issue.assignee?.id === me) reasons.push("assigned");
-          if (issue.creator?.id === me) reasons.push("authored");
-          items.set(issue.identifier, linearItem(issue, reasons));
+    fetch: Effect.fn("linear.inbox.fetch")(function* () {
+      const mine = yield* query<MineResult>(MINE_QUERY);
+      const now = yield* Clock.currentTimeMillis;
+      const me = mine.viewer.id;
+      const items = new Map<string, PolledItem>();
+      for (const issue of mine.issues.nodes) {
+        const reasons: InboxReason[] = [];
+        if (issue.assignee?.id === me) reasons.push("assigned");
+        if (issue.creator?.id === me) reasons.push("authored");
+        items.set(issue.identifier, linearItem(issue, reasons));
+      }
+      // Mentions are best effort: the notifications query failing should not hide assigned work.
+      const mentions = yield* query<MentionsResult>(MENTIONS_QUERY).pipe(
+        Effect.catch((error) => log.warn("notifications query failed; inbox has assigned and created issues only", { error: error.message }).pipe(Effect.as(null))),
+      );
+      for (const node of mentions?.notifications.nodes ?? []) {
+        const issue = node.issue;
+        if (!issue || leftOut(issue, now)) continue;
+        const existing = items.get(issue.identifier);
+        if (existing) {
+          if (!existing.reasons.includes("mentioned")) existing.reasons.push("mentioned");
+        } else {
+          items.set(issue.identifier, linearItem(issue, ["mentioned"]));
         }
-        // Mentions are best effort: the notifications query failing should not hide assigned work.
-        const mentions = yield* query<MentionsResult>(MENTIONS_QUERY).pipe(
-          Effect.catch((error) => log.warn("notifications query failed; inbox has assigned and created issues only", { error: error.message }).pipe(Effect.as(null))),
-        );
-        for (const node of mentions?.notifications.nodes ?? []) {
-          const issue = node.issue;
-          if (!issue || leftOut(issue, now)) continue;
-          const existing = items.get(issue.identifier);
-          if (existing) {
-            if (!existing.reasons.includes("mentioned")) existing.reasons.push("mentioned");
-          } else {
-            items.set(issue.identifier, linearItem(issue, ["mentioned"]));
-          }
-        }
-        return { login: mine.viewer.displayName, items: [...items.values()] };
-      }).pipe(Effect.withSpan("linear.inbox.fetch")),
+      }
+      return { login: mine.viewer.displayName, items: [...items.values()] };
+    }),
 
     /** Every label issues can carry, scoped to its team or null for workspace labels. Linear has no repositories to cover. */
-    labels: () =>
-      Effect.gen(function* () {
-        const labels: InboxLabel[] = [];
-        let after: string | null = null;
-        for (let page = 0; page < MAX_LABEL_PAGES; page++) {
-          const { issueLabels }: LabelsResult = yield* query<LabelsResult>(LABELS_QUERY, { after });
-          for (const label of issueLabels.nodes) if (!label.isGroup) labels.push({ name: label.name, scope: label.team?.key ?? null });
-          after = issueLabels.pageInfo.endCursor;
-          if (!issueLabels.pageInfo.hasNextPage || !after) break;
-        }
-        return labels;
-      }).pipe(Effect.withSpan("linear.inbox.labels")),
+    labels: Effect.fn("linear.inbox.labels")(function* () {
+      const labels: InboxLabel[] = [];
+      let after: string | null = null;
+      for (let page = 0; page < MAX_LABEL_PAGES; page++) {
+        const { issueLabels }: LabelsResult = yield* query<LabelsResult>(LABELS_QUERY, { after });
+        for (const label of issueLabels.nodes) if (!label.isGroup) labels.push({ name: label.name, scope: label.team?.key ?? null });
+        after = issueLabels.pageInfo.endCursor;
+        if (!issueLabels.pageInfo.hasNextPage || !after) break;
+      }
+      return labels;
+    }),
   };
 }
 
@@ -200,7 +198,7 @@ export const linearTransport = (apiKey: string): Effect.Effect<LinearQuery, neve
       const body = (yield* response.json.pipe(Effect.orElseSucceed(() => null))) as { data?: unknown; errors?: { message: string }[] } | null;
       if (response.status < 200 || response.status >= 300 || !body?.data) {
         const detail = body?.errors?.map((e) => e.message).join("; ") || `${response.status}`;
-        return yield* Effect.fail(failed(detail));
+        return yield* failed(detail);
       }
       return body.data;
     }).pipe(Effect.catchTag("HttpClientError", (error) => Effect.fail(failed(error.message)))) as never,

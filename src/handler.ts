@@ -471,7 +471,7 @@ const startWorkflow = (rule: RunAction & { workflow: string }, ctx: WebhookConte
     const bodies = promptRefs.length > 0 ? yield* store.promptBodies(promptRefs) : null;
     if (!bodies) return skipped("no input version to start the workflow with");
     const input = renderJsonTemplate(joinPrompts(bodies), ctx);
-    if (!input.ok) return yield* Effect.fail(new WorkflowInputError({ message: `workflow input: ${input.error}` }));
+    if (!input.ok) return yield* new WorkflowInputError({ message: `workflow input: ${input.error}` });
     const { run } = yield* t3.startWorkflow({ workflow: rule.workflow, input: input.value, key: `mergeatron-${runId}` });
     const started: StartResult = {
       status: "started",

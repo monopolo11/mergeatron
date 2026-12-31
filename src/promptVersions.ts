@@ -78,7 +78,7 @@ export const readPrompt = Effect.fn("prompts.read")(function* (owner: PromptOwne
   const preset = owner === "preset" ? yield* store.getPrompt(id) : null;
   const rule = owner === "rule" ? yield* store.getRule(id) : null;
   const summary = preset ? presetSummary(preset, latest) : rule ? ruleSummary(rule, latest) : null;
-  if (!summary) return yield* Effect.fail(notFound(owner, id));
+  if (!summary) return yield* notFound(owner, id);
   const history: PromptHistory = { ...summary, versions };
   return history;
 });
@@ -91,7 +91,7 @@ const checkLiveBody = (owner: PromptOwner, id: string, body: string) =>
     const rule = yield* (yield* Store).getRule(id);
     if (!rule?.workflow) return;
     const input = renderJsonTemplate(body);
-    if (!input.ok) return yield* Effect.fail(new WorkflowInputError({ message: `Rule ${rule.name} starts a workflow, so its live prompt must be a JSON object: ${input.error}` }));
+    if (!input.ok) return yield* new WorkflowInputError({ message: `Rule ${rule.name} starts a workflow, so its live prompt must be a JSON object: ${input.error}` });
   });
 
 export const createVersion = Effect.fn("prompts.createVersion")(function* (
@@ -103,7 +103,7 @@ export const createVersion = Effect.fn("prompts.createVersion")(function* (
   const store = yield* Store;
   if (promote) yield* checkLiveBody(owner, id, input.body);
   const version = yield* store.createPromptVersion(owner, id, { ...input, source }, promote);
-  if (!version) return yield* Effect.fail(notFound(owner, id));
+  if (!version) return yield* notFound(owner, id);
   yield* log.info("version saved", { owner, id, version: version.version, promote, source });
   return version;
 });
@@ -113,7 +113,7 @@ export const promoteVersion = Effect.fn("prompts.promote")(function* (owner: Pro
   const [body] = (yield* store.promptBodies([{ owner, id, version }])) ?? [];
   if (body !== undefined) yield* checkLiveBody(owner, id, body);
   const promoted = yield* store.promotePromptVersion(owner, id, version);
-  if (!promoted) return yield* Effect.fail(notFound(owner, id, version));
+  if (!promoted) return yield* notFound(owner, id, version);
   yield* log.info("version promoted", { owner, id, version });
   return promoted;
 });

@@ -26,6 +26,27 @@
     // Some stricter flags (disabled by default)
     "noUnusedLocals": false,
     "noUnusedParameters": false,
-    "noPropertyAccessFromIndexSignature": false
+    "noPropertyAccessFromIndexSignature": false,
+
+    // Effect rules, run by `bun run check`. The defaults, plus these as errors.
+    "plugins": [
+      {
+        "name": "@effect/language-service",
+        "diagnosticSeverity": {
+          "anyUnknownInErrorContext": "error",
+          "catchUnfailableEffect": "error",
+          "effectFnOpportunity": "error",
+          "globalConsoleInEffect": "error",
+          "globalErrorInEffectCatch": "error",
+          "globalErrorInEffectFailure": "error",
+          "globalFetchInEffect": "error",
+          "globalTimersInEffect": "error",
+          "leakingRequirements": "error",
+          "processEnvInEffect": "error",
+          "runEffectInsideEffect": "error",
+          "unnecessaryFailYieldableError": "error"
+        }
+      }
+    ]
   }
 }

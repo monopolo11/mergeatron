@@ -215,39 +215,34 @@ const makeUpdater = Effect.gen(function* () {
   const status: UpdaterShape["status"] = (channel, options) =>
     Effect.flatMap(options?.refresh ? refresh : cachedFacts, (facts) => resolve(facts, channel)).pipe(Effect.withSpan("update.status"));
 
-  const apply: UpdaterShape["apply"] = (channel) =>
-    Effect.gen(function* () {
-      const { build, target, restart } = yield* status(channel, { refresh: true });
-      if (build.kind === "development") return yield* Effect.fail(new UpdateError({ message: build.reason === "dirty" ? "checkout has uncommitted changes; commit or discard them first" : "development build: not on a release, update it with git" }));
-      if (!target) return yield* Effect.fail(new UpdateError({ message: "already up to date" }));
-      // A branch name puts a `main` checkout back on its branch; a release goes back to its commit.
-      const previous = (yield* branch) ?? (yield* git("rev-parse", "HEAD")).trim();
-      const lockfileMoved = (yield* gitExit("diff", "--quiet", "HEAD", `refs/tags/${target.tag}`, "--", "bun.lock")).exitCode !== 0;
-      const rollback = (error: UpdateError) =>
-        Effect.gen(function* () {
-          yield* log.warn("update failed, rolling back", { to: target.tag, back: previous, error: error.message });
-          yield* git("checkout", "--quiet", previous);
-          if (lockfileMoved) yield* install;
-          return yield* Effect.fail(new UpdateError({ message: `update to ${target.tag} failed and was rolled back: ${error.message}` }));
-        });
-      yield* git("checkout", "--quiet", "--detach", `refs/tags/${target.tag}`).pipe(Effect.andThen(lockfileMoved ? install : Effect.void), Effect.catch(rollback));
-      return { from: build.kind === "release" ? build.version : running.slice(0, 7), to: target.tag, restart };
-    }).pipe(Effect.withSpan("update.apply"));
+  const apply: UpdaterShape["apply"] = Effect.fn("update.apply")(function* (channel) {
+    const { build, target, restart } = yield* status(channel, { refresh: true });
+    if (build.kind === "development") return yield* new UpdateError({ message: build.reason === "dirty" ? "checkout has uncommitted changes; commit or discard them first" : "development build: not on a release, update it with git" });
+    if (!target) return yield* new UpdateError({ message: "already up to date" });
+    // A branch name puts a `main` checkout back on its branch; a release goes back to its commit.
+    const previous = (yield* branch) ?? (yield* git("rev-parse", "HEAD")).trim();
+    const lockfileMoved = (yield* gitExit("diff", "--quiet", "HEAD", `refs/tags/${target.tag}`, "--", "bun.lock")).exitCode !== 0;
+    const rollback = (error: UpdateError) =>
+      Effect.gen(function* () {
+        yield* log.warn("update failed, rolling back", { to: target.tag, back: previous, error: error.message });
+        yield* git("checkout", "--quiet", previous);
+        if (lockfileMoved) yield* install;
+        return yield* new UpdateError({ message: `update to ${target.tag} failed and was rolled back: ${error.message}` });
+      });
+    yield* git("checkout", "--quiet", "--detach", `refs/tags/${target.tag}`).pipe(Effect.andThen(lockfileMoved ? install : Effect.void), Effect.catch(rollback));
+    return { from: build.kind === "release" ? build.version : running.slice(0, 7), to: target.tag, restart };
+  });
 
-  const since: UpdaterShape["since"] = (from) =>
-    Effect.gen(function* () {
-      const current = running.slice(0, 7);
-      // `from` comes from the query string and ends up in git's argv: only a bare commit id is accepted.
-      if (!from || !/^[0-9a-f]{7,40}$/i.test(from) || running.startsWith(from.toLowerCase())) return { current, release: null };
-      const [log, history] = yield* Effect.all(
-        [git("log", "--no-merges", "--format=%aN%x09%aE%x09%h%x09%s", `${from}..${running}`), git("log", "--no-merges", "--format=%aN%x09%aE", from)],
-        { concurrency: "unbounded" },
-      );
-      return { current, release: summarizeRelease(log, history) };
-    }).pipe(
-      Effect.orElseSucceed(() => ({ current: running.slice(0, 7), release: null })),
-      Effect.withSpan("update.since"),
+  const since: UpdaterShape["since"] = Effect.fn("update.since")(function* (from) {
+    const current = running.slice(0, 7);
+    // `from` comes from the query string and ends up in git's argv: only a bare commit id is accepted.
+    if (!from || !/^[0-9a-f]{7,40}$/i.test(from) || running.startsWith(from.toLowerCase())) return { current, release: null };
+    const [log, history] = yield* Effect.all(
+      [git("log", "--no-merges", "--format=%aN%x09%aE%x09%h%x09%s", `${from}..${running}`), git("log", "--no-merges", "--format=%aN%x09%aE", from)],
+      { concurrency: "unbounded" },
     );
+    return { current, release: summarizeRelease(log, history) };
+  }, Effect.orElseSucceed(() => ({ current: running.slice(0, 7), release: null })));
 
   const shape: UpdaterShape = {
     status,

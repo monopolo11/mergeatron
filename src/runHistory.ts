@@ -82,7 +82,7 @@ export const listRuns = Effect.fn("runs.list")(function* (filter: RunFilter) {
 export const getRun = Effect.fn("runs.get")(function* (id: string) {
   const store = yield* Store;
   const run = yield* store.getRun(id);
-  if (!run) return yield* Effect.fail(new RunNotFoundError({ message: `No run ${id}.` }));
+  if (!run) return yield* new RunNotFoundError({ message: `No run ${id}.` });
   const [withPrompts] = yield* withRelations([run]);
   const bodies = withPrompts!.promptRefs.length > 0 ? yield* store.promptBodies(withPrompts!.promptRefs) : null;
   const detail: RunDetail = {
@@ -109,8 +109,8 @@ export const getRunWorkflow = Effect.fn("runs.workflow")(function* (id: string) 
   const store = yield* Store;
   const t3 = yield* T3;
   const run = yield* store.getRun(id);
-  if (!run) return yield* Effect.fail(new RunNotFoundError({ message: `No run ${id}.` }));
-  if (!run.workflowRunId) return yield* Effect.fail(new RunWithoutWorkflowError({ message: `Run ${id} started no workflow.` }));
+  if (!run) return yield* new RunNotFoundError({ message: `No run ${id}.` });
+  if (!run.workflowRunId) return yield* new RunWithoutWorkflowError({ message: `Run ${id} started no workflow.` });
   const read = yield* t3.workflowRun(run.workflowRunId);
   if (!read) return null;
   const steps = yield* Effect.forEach(read.steps, (step) =>
@@ -123,10 +123,10 @@ export const getRunWorkflow = Effect.fn("runs.workflow")(function* (id: string) 
 /** Rates a run, replacing an earlier rating. `followUpOf` must be another existing run. */
 export const rateRun = Effect.fn("runs.rate")(function* (id: string, rating: RunRating) {
   const store = yield* Store;
-  if (rating.followUpOf === id) return yield* Effect.fail(new InvalidFollowUpError({ message: "A run cannot follow itself up." }));
-  if (rating.followUpOf && !(yield* store.getRun(rating.followUpOf))) return yield* Effect.fail(new RunNotFoundError({ message: `No run ${rating.followUpOf}.` }));
+  if (rating.followUpOf === id) return yield* new InvalidFollowUpError({ message: "A run cannot follow itself up." });
+  if (rating.followUpOf && !(yield* store.getRun(rating.followUpOf))) return yield* new RunNotFoundError({ message: `No run ${rating.followUpOf}.` });
   const run = yield* store.rateRun(id, rating);
-  if (!run) return yield* Effect.fail(new RunNotFoundError({ message: `No run ${id}.` }));
+  if (!run) return yield* new RunNotFoundError({ message: `No run ${id}.` });
   yield* log.info("run rated", { run: id, rating: rating.rating ?? undefined });
   const [detail] = yield* withRelations([run]);
   return summarize(detail!);
@@ -136,8 +136,8 @@ export const rateRun = Effect.fn("runs.rate")(function* (id: string, rating: Run
 export const deleteRun = Effect.fn("runs.delete")(function* (id: string) {
   const store = yield* Store;
   const run = yield* store.getRun(id);
-  if (!run) return yield* Effect.fail(new RunNotFoundError({ message: `No run ${id}.` }));
-  if (!SETTLED.has(run.status)) return yield* Effect.fail(new RunActiveError({ message: `Run ${id} is ${run.status}; delete it once it settles.` }));
+  if (!run) return yield* new RunNotFoundError({ message: `No run ${id}.` });
+  if (!SETTLED.has(run.status)) return yield* new RunActiveError({ message: `Run ${id} is ${run.status}; delete it once it settles.` });
   yield* store.deleteRun(id);
   yield* log.info("run deleted", { run: id });
 });

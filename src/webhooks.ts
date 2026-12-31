@@ -57,12 +57,12 @@ export function webhookContext(webhook: Pick<Webhook, "name" | "slug">, payload:
 export const receiveWebhook = Effect.fn("webhooks.receive")(function* (request: { slug: string; secret: string | undefined; body: string }) {
   const store = yield* Store;
   const webhook = yield* store.getWebhookBySlug(request.slug);
-  if (!webhook) return yield* Effect.fail(new WebhookNotFoundError({ message: `no webhook named ${request.slug}` }));
+  if (!webhook) return yield* new WebhookNotFoundError({ message: `no webhook named ${request.slug}` });
   const deliveryId = crypto.randomUUID();
   const at = { delivery: deliveryId, webhook: webhook.slug };
   if (!verifySecret(webhook.secret, request.secret)) {
     yield* log.warn("rejected: invalid secret", at);
-    return yield* Effect.fail(new WebhookSecretError({ message: "invalid secret" }));
+    return yield* new WebhookSecretError({ message: "invalid secret" });
   }
   const payload = yield* Effect.try({
     try: () => JSON.parse(request.body) as unknown,
@@ -71,7 +71,7 @@ export const receiveWebhook = Effect.fn("webhooks.receive")(function* (request: 
   const invalid = payloadError(webhook, payload);
   if (invalid) {
     yield* log.warn("rejected: payload does not match the schema", { ...at, error: invalid });
-    return yield* Effect.fail(new InvalidPayloadError({ message: invalid }));
+    return yield* new InvalidPayloadError({ message: invalid });
   }
   yield* log.info("event received", at);
   return yield* handleDelivery({ deliveryId, event: customWebhookEvent(webhook.slug), ctx: webhookContext(webhook, payload) });

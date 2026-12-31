@@ -56,7 +56,7 @@ export const recordPullRequests = Effect.fn("pulls.record")(function* (run: Pick
 export const syncPullRequests = Effect.fn("pulls.sync")(function* (id: string) {
   const store = yield* Store;
   const run = yield* store.getRun(id);
-  if (!run) return yield* Effect.fail(new RunNotFoundError({ message: `No run ${id}.` }));
+  if (!run) return yield* new RunNotFoundError({ message: `No run ${id}.` });
   const fresh = yield* recordPullRequests(run).pipe(Effect.catch((error) => Effect.as(log.warn("pull requests not refreshed", { run: id, error: error.message }), null)));
   return fresh ?? (yield* store.runPullRequests([id])).get(id) ?? [];
 });

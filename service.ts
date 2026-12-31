@@ -120,7 +120,7 @@ const install = Effect.gen(function* () {
   }
   const caEnv = caCertEnv();
   for (const [key, path] of Object.entries(caEnv)) {
-    if (!(yield* fs.exists(path))) return yield* Effect.fail(new ServiceError({ message: `${key} points to a missing file: ${path}` }));
+    if (!(yield* fs.exists(path))) return yield* new ServiceError({ message: `${key} points to a missing file: ${path}` });
   }
   yield* fs.makeDirectory(dirname(plistPath), { recursive: true });
   yield* fs.makeDirectory(logDir, { recursive: true });
@@ -143,7 +143,7 @@ const uninstall = Effect.gen(function* () {
 });
 
 const restart = Effect.gen(function* () {
-  if (!(yield* isLoaded)) return yield* Effect.fail(new ServiceError({ message: yield* notInstalled }));
+  if (!(yield* isLoaded)) return yield* new ServiceError({ message: yield* notInstalled });
   yield* launchctl("kickstart", "-k", `${domain}/${LABEL}`);
   yield* Console.log(`Restarted ${LABEL}`);
 });
@@ -193,7 +193,7 @@ const program: Effect.Effect<unknown, ServiceError | PlatformError.PlatformError
 BunRuntime.runMain(
   program.pipe(
     Effect.asVoid,
-    Effect.catch((error) => Effect.andThen(Console.error(error.message), Effect.sync(() => process.exit(1)))),
+    Effect.catch((error) => Effect.andThen(Console.error(error.message), Effect.sync(() => void process.exit(1)))),
     Effect.provide(Layer.mergeAll(BunServices.layer, BunChildProcessSpawner.layer.pipe(Layer.provide(BunServices.layer)))),
   ),
 );

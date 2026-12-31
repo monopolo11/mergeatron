@@ -35,7 +35,7 @@ export const createRule = Effect.fn("rules.create")(function* (input: RuleCreate
 export const updateRule = Effect.fn("rules.update")(function* (id: string, patch: RulePatch) {
   const store = yield* Store;
   const rule = yield* store.getRule(id);
-  if (!rule) return yield* Effect.fail(notFound(id));
+  if (!rule) return yield* notFound(id);
   const input = yield* Schema.decodeUnknownEffect(RuleUpdate)({ ...rule, ...patch, filters: { ...rule.filters, ...patch.filters } }, { errors: "all" });
   const updated = yield* saveRule(id, input);
   yield* log.info("rule updated", { id, fields: Object.keys(patch).join(",") });
@@ -50,13 +50,13 @@ export const updateRule = Effect.fn("rules.update")(function* (id: string, patch
 export const saveRule = Effect.fn("rules.save")(function* (id: string, input: RuleUpdate) {
   const store = yield* Store;
   const rule = yield* store.getRule(id);
-  if (!rule) return yield* Effect.fail(notFound(id));
+  if (!rule) return yield* notFound(id);
   if (input.workflow !== null) {
     const live = renderJsonTemplate(rule.prompt);
-    if (!live.ok) return yield* Effect.fail(new WorkflowInputError({ message: `The live prompt is not a workflow input (${live.error}). Promote a JSON version before switching to a workflow.` }));
+    if (!live.ok) return yield* new WorkflowInputError({ message: `The live prompt is not a workflow input (${live.error}). Promote a JSON version before switching to a workflow.` });
   }
   const updated = yield* store.updateRule(id, input);
-  if (!updated) return yield* Effect.fail(notFound(id));
+  if (!updated) return yield* notFound(id);
   // A raised limit lets queued runs start now rather than at the next settle.
   yield* startQueued(id);
   return updated;
@@ -65,7 +65,7 @@ export const saveRule = Effect.fn("rules.save")(function* (id: string, input: Ru
 /** Its prompt versions and runs stay. */
 export const deleteRule = Effect.fn("rules.delete")(function* (id: string) {
   const store = yield* Store;
-  if (!(yield* store.deleteRule(id))) return yield* Effect.fail(notFound(id));
+  if (!(yield* store.deleteRule(id))) return yield* notFound(id);
   yield* log.info("rule deleted", { id });
   return { deleted: id };
 });

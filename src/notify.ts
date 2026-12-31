@@ -17,7 +17,7 @@ export const notifyUser = Effect.fn("notify.user")(function* (text: string, thre
   const store = yield* Store;
   const slack = yield* SlackClient;
   const { slackUserId } = yield* store.getSettings();
-  if (!slackUserId) return yield* Effect.fail(new NotifyError({ message: "No one to DM: set your Slack user id in the orchestrator's Settings → Slack and MCP." }));
+  if (!slackUserId) return yield* new NotifyError({ message: "No one to DM: set your Slack user id in the orchestrator's Settings → Slack and MCP." });
   // A user id as the channel posts in the bot's DM with that user.
   const posted = yield* slack.post(slackUserId, text, thread);
   const threadTs = thread ?? posted.ts;

@@ -49,7 +49,7 @@ export const pauseProvider = Effect.fn("queue.pause")(function* (instanceId: str
 export const rescheduleResume = Effect.fn("queue.reschedule")(function* (instanceId: string, resumeAt: string) {
   const store = yield* Store;
   const current = yield* store.getQueuePause(instanceId);
-  if (!current) return yield* Effect.fail(new QueueNotPausedError({ message: `${instanceId} is not paused` }));
+  if (!current) return yield* new QueueNotPausedError({ message: `${instanceId} is not paused` });
   const pause: QueuePause = { ...current, resumeAt: new Date(resumeAt).toISOString() };
   yield* store.saveQueuePause(pause);
   yield* log.info("provider resume rescheduled", { provider: instanceId, resumeAt: pause.resumeAt });

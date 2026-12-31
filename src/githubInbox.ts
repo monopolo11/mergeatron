@@ -82,21 +82,20 @@ const failed = (message: string) => new InboxSourceError({ source: "github", mes
 export function makeGitHubInbox(transport: GitHubTransport): InboxSourceClient {
   return {
     /** The searches run at once: four small GraphQL calls every few minutes sit far below GitHub's limits. */
-    fetch: () =>
-      Effect.gen(function* () {
-        const batches = yield* Effect.forEach(
-          GITHUB_SEARCHES,
-          ({ reason, q }) =>
-            Effect.gen(function* () {
-              const result = yield* transport.search(SEARCH_QUERY, q);
-              if (result.errors?.length) return yield* Effect.fail(failed(`GitHub search "${q}" failed: ${result.errors.map((e) => e.message).join("; ")}`));
-              if (!result.data) return yield* Effect.fail(failed(`GitHub search "${q}" returned no data`));
-              return { login: result.data.viewer.login, items: parseSearchNodes(result.data.search.nodes, reason) };
-            }),
-          { concurrency: "unbounded" },
-        );
-        return { login: batches.at(-1)?.login ?? null, items: mergeItems(batches.map((batch) => batch.items)) };
-      }).pipe(Effect.withSpan("github.inbox.fetch")),
+    fetch: Effect.fn("github.inbox.fetch")(function* () {
+      const batches = yield* Effect.forEach(
+        GITHUB_SEARCHES,
+        ({ reason, q }) =>
+          Effect.gen(function* () {
+            const result = yield* transport.search(SEARCH_QUERY, q);
+            if (result.errors?.length) return yield* failed(`GitHub search "${q}" failed: ${result.errors.map((e) => e.message).join("; ")}`);
+            if (!result.data) return yield* failed(`GitHub search "${q}" returned no data`);
+            return { login: result.data.viewer.login, items: parseSearchNodes(result.data.search.nodes, reason) };
+          }),
+        { concurrency: "unbounded" },
+      );
+      return { login: batches.at(-1)?.login ?? null, items: mergeItems(batches.map((batch) => batch.items)) };
+    }),
 
     /** Labels live on repositories: one listing per repo, at once. A repo that fails (renamed, no access) is left out. */
     labels: (repos) =>

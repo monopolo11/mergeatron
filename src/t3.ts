@@ -316,7 +316,7 @@ export const makeT3 = Effect.fn("T3.make")(function* (origin: string, token: str
       );
       if (response.status < 200 || response.status >= 300) {
         const body = yield* response.text;
-        return yield* Effect.fail(new T3HttpError({ status: response.status, message: `T3 ${method} ${path} failed: ${response.status} ${body}` }));
+        return yield* new T3HttpError({ status: response.status, message: `T3 ${method} ${path} failed: ${response.status} ${body}` });
       }
       return (yield* response.json) as T;
     }).pipe(Effect.catchTag("HttpClientError", (error) => Effect.fail(new T3HttpError({ status: 0, message: `T3 ${method} ${path} failed: ${error.message}` }))));
@@ -352,9 +352,9 @@ export const makeT3 = Effect.fn("T3.make")(function* (origin: string, token: str
                 yield* writer.write(JSON.stringify({ _tag: "Pong" }));
               } else if (message._tag === "Exit" && "exit" in message) {
                 if (message.exit._tag === "Success") return message.exit.value as T;
-                return yield* Effect.fail(fail(JSON.stringify(message.exit.cause)));
+                return yield* fail(JSON.stringify(message.exit.cause));
               } else if (message._tag === "Defect" && "defect" in message) {
-                return yield* Effect.fail(fail(JSON.stringify(message.defect)));
+                return yield* fail(JSON.stringify(message.defect));
               }
             }
           }

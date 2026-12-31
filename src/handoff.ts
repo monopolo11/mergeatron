@@ -87,9 +87,9 @@ const startHandoff = (runId: string, review: Run, ctx: WebhookContext, rounds: R
   Effect.gen(function* () {
     const store = yield* Store;
     const rule = yield* store.getRule(review.ruleId);
-    if (!rule) return yield* Effect.fail(new HandoffError({ message: `rule "${review.ruleName}" no longer exists` }));
+    if (!rule) return yield* new HandoffError({ message: `rule "${review.ruleName}" no longer exists` });
     const project = yield* findProject(rule, ctx.repo);
-    if (!project) return yield* Effect.fail(new HandoffError({ message: `no T3 project for ${ctx.repo}` }));
+    if (!project) return yield* new HandoffError({ message: `no T3 project for ${ctx.repo}` });
     return yield* openThread(rule, project, ctx, {
       key: runId,
       title: `Handoff: ${ctx.pr_title ?? ctx.pr_url ?? ctx.repo}`,

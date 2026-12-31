@@ -18,7 +18,7 @@ const isDirectMessage = (channel: string) => /^[UWD][A-Z0-9]{6,}$/.test(bare(cha
  */
 export const assertChannelAllowed = Effect.fn("channels.assertAllowed")(function* (channel: string) {
   if (isDirectMessage(channel)) {
-    return yield* Effect.fail(new ChannelNotAllowedError({ message: "Review requests cannot go to a direct message. Use slack_post_message or notify_user to DM someone." }));
+    return yield* new ChannelNotAllowedError({ message: "Review requests cannot go to a direct message. Use slack_post_message or notify_user to DM someone." });
   }
   const store = yield* Store;
   const { reviewChannel } = yield* store.getSettings();
@@ -26,9 +26,7 @@ export const assertChannelAllowed = Effect.fn("channels.assertAllowed")(function
   const allowed = [reviewChannel, ...rules.filter((rule) => rule.enabled).map((rule) => rule.channel)].filter((name): name is string => !!name);
   if (allowed.some((name) => sameName(bare(name), bare(channel)))) return;
   const list = allowed.length > 0 ? [...new Set(allowed)].join(", ") : "none configured";
-  return yield* Effect.fail(
-    new ChannelNotAllowedError({
-      message: `Channel ${channel} is not allowed. Agents may post to the review channel in Settings or a channel set on an enabled rule (${list}), written the same way.`,
-    }),
-  );
+  return yield* new ChannelNotAllowedError({
+    message: `Channel ${channel} is not allowed. Agents may post to the review channel in Settings or a channel set on an enabled rule (${list}), written the same way.`,
+  });
 });

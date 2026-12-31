@@ -245,12 +245,12 @@ export const refreshRun = Effect.fn("completion.refresh")(function* (id: string)
   const store = yield* Store;
   const t3 = yield* T3;
   const run = yield* store.getRun(id);
-  if (!run) return yield* Effect.fail(new RunNotFoundError({ message: `No run ${id}.` }));
-  if (!SETTLED.has(run.status)) return yield* Effect.fail(new RunActiveError({ message: `Run ${id} is ${run.status}; it updates on its own.` }));
+  if (!run) return yield* new RunNotFoundError({ message: `No run ${id}.` });
+  if (!SETTLED.has(run.status)) return yield* new RunActiveError({ message: `Run ${id} is ${run.status}; it updates on its own.` });
   // A skipped run may point at the thread of the run it gave way to; that thread's outcome is not its own.
   const threadId = run.status === "skipped" ? null : run.threadId;
   const workflowRunId = run.status === "skipped" ? null : run.workflowRunId;
-  if (!threadId && !workflowRunId) return yield* Effect.fail(new RunWithoutThreadError({ message: `Run ${id} has no T3 thread of its own.` }));
+  if (!threadId && !workflowRunId) return yield* new RunWithoutThreadError({ message: `Run ${id} has no T3 thread of its own.` });
 
   const now = yield* Clock.currentTimeMillis;
   const outcome = workflowRunId

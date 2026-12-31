@@ -19,11 +19,14 @@ Storage is SQLite via Drizzle (`src/db/schema.ts`); `src/store.ts` wraps the syn
 
 The UI is React + Tailwind v4 + shadcn/ui (`frontend/components/ui`, add more with `bunx --bun shadcn@latest add <component>`; fix any `from "cn"` import it emits to `@/lib/utils`). Tailwind is compiled by `bun-plugin-tailwind` inside `Bun.serve` (see `bunfig.toml`), so always run the app through `index.ts`; a bare `bun build` of the HTML skips the plugin.
 
-## Tests
+## Checks
 
 ```sh
+bun run check   # types, then the Effect rules set in tsconfig.json
 bun test
 ```
+
+Both run on every pull request (`.github/workflows/check.yml`).
 
 Tests get fresh services from `src/testing.ts`: an in-memory store, the background supervisor and fakes for T3, Slack and the `gh` lookups. A test provides `testLayer({ t3, slack })`, runs its body as an Effect, and waits for background work with `settle` instead of sleeping.
 

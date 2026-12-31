@@ -7,9 +7,11 @@
   "scripts": {
     "dev": "bun --hot index.ts",
     "start": "bun index.ts",
-    "service": "bun service.ts"
+    "service": "bun service.ts",
+    "check": "tsc --noEmit && effect-language-service diagnostics --project tsconfig.json --format text --strict"
   },
   "devDependencies": {
+    "@effect/language-service": "0.87.5",
     "@types/bun": "latest",
     "@types/react": "^19.3.0",
     "@types/react-dom": "^19.3.0",

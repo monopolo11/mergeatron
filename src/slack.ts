@@ -216,7 +216,7 @@ export const makeSlackClient = Effect.fn("SlackClient.make")(function* (token: s
       );
       const result = (yield* response.json) as { ok: boolean; error?: string } & T;
       if (!result.ok && !ignoreErrors.includes(result.error ?? "")) {
-        return yield* Effect.fail(new SlackApiError({ method, code: result.error ?? String(response.status) }));
+        return yield* new SlackApiError({ method, code: result.error ?? String(response.status) });
       }
       return result;
     }).pipe(
@@ -335,7 +335,7 @@ export const runSlackSocket = (options: SlackSocketOptions): Effect.Effect<never
     const openUrl = Effect.gen(function* () {
       const response = yield* client.execute(HttpClientRequest.post(`${SLACK_API}/apps.connections.open`).pipe(HttpClientRequest.bearerToken(options.appToken)));
       const result = (yield* response.json) as { ok: boolean; url?: string; error?: string };
-      if (!result.ok || !result.url) return yield* Effect.fail(new SlackSocketError({ message: result.error ?? String(response.status) }));
+      if (!result.ok || !result.url) return yield* new SlackSocketError({ message: result.error ?? String(response.status) });
       return result.url;
     }).pipe(Effect.catchTag("HttpClientError", (error) => Effect.fail(new SlackSocketError({ message: error.message }))));
 
