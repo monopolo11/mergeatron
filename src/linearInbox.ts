@@ -1,6 +1,7 @@
 import { Clock, Effect } from "effect";
 import { HttpClient, HttpClientRequest } from "effect/http";
 import type { InboxLabel, PolledItem } from "./inbox.ts";
+import { HTTP_TIMEOUT } from "./http.ts";
 import { InboxSourceError, type InboxSourceClient } from "./inboxSource.ts";
 import { logger } from "./log.ts";
 import type { InboxReason } from "./shared.ts";
@@ -203,7 +204,13 @@ export const linearTransport = (apiKey: string): Effect.Effect<LinearQuery, neve
         return yield* Effect.fail(failed(detail));
       }
       return body.data;
-    }).pipe(Effect.catchTag("HttpClientError", (error) => Effect.fail(failed(error.message)))) as never,
+    }).pipe(
+      Effect.timeout(HTTP_TIMEOUT),
+      Effect.catchTags({
+        HttpClientError: (error) => Effect.fail(failed(error.message)),
+        TimeoutError: () => Effect.fail(failed(`no reply after ${HTTP_TIMEOUT}`)),
+      }),
+    ) as never,
   );
 
 /** The Linear inbox source as the poller uses it. */

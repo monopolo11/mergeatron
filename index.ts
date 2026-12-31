@@ -75,6 +75,8 @@ const api = HttpRouter.use((router) =>
     /** Runs a route with the services and turns typed failures into JSON error responses. */
     const route = <E extends { readonly _tag: string; readonly message: string }>(effect: Effect.Effect<HttpServerResponse.HttpServerResponse, E, ApiServices | HttpServerRequest.HttpServerRequest | HttpServerRequest.ParsedSearchParams | HttpRouter.RouteContext>) =>
       effect.pipe(
+        // The router answers a defect with a bare 500; without this line a delivery that hit one leaves no trace.
+        Effect.tapDefect((defect) => log.error("request failed", { error: errorMessage(defect) })),
         Effect.catch((error) => Effect.succeed(json({ error: error.message }, STATUS[error._tag] ?? 500))),
         Effect.provide(services),
       );

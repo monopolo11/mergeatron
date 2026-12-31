@@ -2,6 +2,7 @@ import { Context, Data, Deferred, Duration, Effect, Exit, Layer, Option, Queue, 
 import { HttpClient, HttpClientRequest } from "effect/http";
 import { AppConfig } from "./config.ts";
 import type { WebhookContext } from "./github.ts";
+import { HTTP_TIMEOUT } from "./http.ts";
 import { logger } from "./log.ts";
 import { memoSuccess } from "./memo.ts";
 
@@ -219,7 +220,11 @@ export const makeSlackClient = Effect.fn("SlackClient.make")(function* (token: s
       }
       return result;
     }).pipe(
-      Effect.catchTag("HttpClientError", (error) => Effect.fail(new SlackApiError({ method, code: `request failed: ${error.message}` }))),
+      Effect.timeout(HTTP_TIMEOUT),
+      Effect.catchTags({
+        HttpClientError: (error) => Effect.fail(new SlackApiError({ method, code: `request failed: ${error.message}` })),
+        TimeoutError: () => Effect.fail(new SlackApiError({ method, code: `request failed: no reply after ${HTTP_TIMEOUT}` })),
+      }),
       Effect.withSpan("slack.call", { attributes: { method } }),
     );
 
@@ -333,7 +338,13 @@ export const runSlackSocket = (options: SlackSocketOptions): Effect.Effect<never
       const result = (yield* response.json) as { ok: boolean; url?: string; error?: string };
       if (!result.ok || !result.url) return yield* Effect.fail(new SlackSocketError({ message: result.error ?? String(response.status) }));
       return result.url;
-    }).pipe(Effect.catchTag("HttpClientError", (error) => Effect.fail(new SlackSocketError({ message: error.message }))));
+    }).pipe(
+      Effect.timeout(HTTP_TIMEOUT),
+      Effect.catchTags({
+        HttpClientError: (error) => Effect.fail(new SlackSocketError({ message: error.message })),
+        TimeoutError: () => Effect.fail(new SlackSocketError({ message: `no reply after ${HTTP_TIMEOUT}` })),
+      }),
+    );
 
     /** One connection, from dial to close. Fails only when the socket never opened. */
     const connectOnce = Effect.gen(function* () {
@@ -358,7 +369,11 @@ export const runSlackSocket = (options: SlackSocketOptions): Effect.Effect<never
         }),
         (ws) => Effect.sync(() => ws.close()),
       );
-      yield* Deferred.await(opened);
+      // The heartbeat only guards an open socket, so a handshake that never completes needs its own limit.
+      yield* Deferred.await(opened).pipe(
+        Effect.timeout(HTTP_TIMEOUT),
+        Effect.catchTags({ TimeoutError: () => Effect.fail(new SlackSocketError({ message: `socket did not open within ${HTTP_TIMEOUT}` })) }),
+      );
       yield* SubscriptionRef.set(options.connected, true);
       yield* Effect.addFinalizer(() => SubscriptionRef.set(options.connected, false));
       yield* log.info("socket connected");

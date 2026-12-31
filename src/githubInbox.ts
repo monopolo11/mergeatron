@@ -98,7 +98,7 @@ export function makeGitHubInbox(transport: GitHubTransport): InboxSourceClient {
         return { login: batches.at(-1)?.login ?? null, items: mergeItems(batches.map((batch) => batch.items)) };
       }).pipe(Effect.withSpan("github.inbox.fetch")),
 
-    /** Labels live on repositories: one listing per repo, at once. A repo that fails (renamed, no access) is left out. */
+    /** Labels live on repositories: one listing per repo, a few at a time, since each is a `gh` process. A repo that fails (renamed, no access) is left out. */
     labels: (repos) =>
       Effect.forEach(
         repos,
@@ -107,7 +107,7 @@ export function makeGitHubInbox(transport: GitHubTransport): InboxSourceClient {
             Effect.map((names): InboxLabel[] => names.map((name) => ({ name, scope: repo }))),
             Effect.catch((error) => log.warn("labels fetch failed", { repo, error: error.message }).pipe(Effect.as([] as InboxLabel[]))),
           ),
-        { concurrency: "unbounded" },
+        { concurrency: 5 },
       ).pipe(
         Effect.map((lists) => lists.flat()),
         Effect.withSpan("github.inbox.labels", { attributes: { repos: repos.length } }),

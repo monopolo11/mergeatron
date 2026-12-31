@@ -1,5 +1,7 @@
-import { Context, Effect, FiberMap, FiberSet, Layer, Queue } from "effect";
+import { Cause, Context, Effect, FiberMap, FiberSet, Layer, Queue } from "effect";
 import type { TurnOutcome } from "./completion.ts";
+import { errorMessage } from "./errors.ts";
+import { logger } from "./log.ts";
 import type { Run } from "./rules.ts";
 
 /**
@@ -24,14 +26,20 @@ export type BackgroundShape = {
   readonly awaitIdle: Effect.Effect<void>;
 };
 
+const log = logger("background");
+
+/** A job handles its own errors, so whatever still escapes is a bug. Logged here: a fiber that dies otherwise stops without a word. */
+const supervised = <R>(job: Effect.Effect<unknown, never, R>) =>
+  Effect.catchCause(job, (cause) => log.error("background job failed", { error: errorMessage(Cause.squash(cause)) }));
+
 export class Background extends Context.Service<Background, BackgroundShape>()("Background", {
   make: Effect.gen(function* () {
     const jobs = yield* FiberSet.make<unknown, never>();
     const watchers = yield* FiberMap.make<string, unknown, never>();
     const shape: BackgroundShape = {
-      fork: (job) => Effect.asVoid(FiberSet.run(jobs, job)),
-      watch: (key, job) => Effect.asVoid(FiberMap.run(watchers, key, job, { onlyIfMissing: true })),
-      replace: (key, job) => Effect.asVoid(FiberMap.run(watchers, key, job)),
+      fork: (job) => Effect.asVoid(FiberSet.run(jobs, supervised(job))),
+      watch: (key, job) => Effect.asVoid(FiberMap.run(watchers, key, supervised(job), { onlyIfMissing: true })),
+      replace: (key, job) => Effect.asVoid(FiberMap.run(watchers, key, supervised(job))),
       cancel: (key) => FiberMap.remove(watchers, key),
       watching: FiberMap.size(watchers),
       isWatching: (key) => FiberMap.has(watchers, key),

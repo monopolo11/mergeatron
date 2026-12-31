@@ -1,4 +1,4 @@
-import { Context, Data, Effect, Layer, Option, Redacted } from "effect";
+import { Context, Data, Duration, Effect, Layer, Option, Redacted } from "effect";
 import { identity } from "effect/Function";
 import { HttpClient, HttpClientRequest } from "effect/http";
 import { ChildProcessSpawner } from "effect/process";
@@ -6,6 +6,7 @@ import { Socket } from "effect/socket";
 import { join } from "node:path";
 import { AppConfig } from "./config.ts";
 import { CommandError, execOk } from "./exec.ts";
+import { HTTP_TIMEOUT } from "./http.ts";
 import { logger } from "./log.ts";
 import { memoSuccess } from "./memo.ts";
 import type { ModelSelection } from "./rules.ts";
@@ -252,7 +253,9 @@ export class T3HttpError extends Data.TaggedError("T3HttpError")<{ readonly stat
 export class T3RpcError extends Data.TaggedError("T3RpcError")<{ readonly message: string }> {}
 export type T3Error = T3HttpError | T3RpcError;
 
-const DISPATCH_TIMEOUT = "10 minutes";
+/** A launch may wait for T3 to fetch the base branch. */
+const LAUNCH_TIMEOUT = "10 minutes";
+const RPC_TIMEOUT = "1 minute";
 const PROVIDERS_CACHE = "30 seconds";
 const DEFAULT_ORIGIN = "http://127.0.0.1:3773";
 /** T3 answers 426 on the socket and 400 on orchestration reads without it (`packages/contracts/src/environment.ts`). */
@@ -317,13 +320,19 @@ export const makeT3 = Effect.fn("T3.make")(function* (origin: string, token: str
         return yield* Effect.fail(new T3HttpError({ status: response.status, message: `T3 ${method} ${path} failed: ${response.status} ${body}` }));
       }
       return (yield* response.json) as T;
-    }).pipe(Effect.catchTag("HttpClientError", (error) => Effect.fail(new T3HttpError({ status: 0, message: `T3 ${method} ${path} failed: ${error.message}` }))));
+    }).pipe(
+      Effect.timeout(HTTP_TIMEOUT),
+      Effect.catchTags({
+        HttpClientError: (error) => Effect.fail(new T3HttpError({ status: 0, message: `T3 ${method} ${path} failed: ${error.message}` })),
+        TimeoutError: () => Effect.fail(new T3HttpError({ status: 0, message: `T3 ${method} ${path} failed: no reply after ${HTTP_TIMEOUT}` })),
+      }),
+    );
 
   /**
    * One RPC request per socket. The socket stays open until the server
    * replies: closing early would cancel the request.
    */
-  const rpc = <T>(tag: string, payload: Record<string, unknown>): Effect.Effect<T, T3Error> =>
+  const rpc = <T>(tag: string, payload: Record<string, unknown>, timeout: Duration.Input = RPC_TIMEOUT): Effect.Effect<T, T3Error> =>
     Effect.gen(function* () {
       const { ticket } = yield* request<{ ticket: string }>("POST", "/api/auth/websocket-ticket");
       const url = new URL("/ws", origin);
@@ -360,10 +369,10 @@ export const makeT3 = Effect.fn("T3.make")(function* (origin: string, token: str
       });
       return yield* exchange.pipe(
         Effect.scoped,
-        Effect.timeout(DISPATCH_TIMEOUT),
+        Effect.timeout(timeout),
         Effect.catchTags({
           SocketError: (error) => Effect.fail(fail(error.message)),
-          TimeoutError: () => Effect.fail(fail(`no reply after ${DISPATCH_TIMEOUT}`)),
+          TimeoutError: () => Effect.fail(fail(`no reply after ${Duration.format(Duration.fromInputUnsafe(timeout))}`)),
         }),
       );
     }).pipe(Effect.withSpan("t3.rpc", { attributes: { tag } }));
@@ -424,7 +433,7 @@ export const makeT3 = Effect.fn("T3.make")(function* (origin: string, token: str
         ? { type: "worktree", baseRef: input.baseBranch, startFromOrigin: true }
         : { type: "root", ...(input.baseBranch ? { branch: input.baseBranch } : {}) },
       initialMessage: { text: input.prompt, attachments: [] },
-    });
+    }, LAUNCH_TIMEOUT);
     yield* Effect.annotateCurrentSpan({ thread: threadId });
 
     if (input.pullRequest) {

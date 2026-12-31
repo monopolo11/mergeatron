@@ -168,7 +168,7 @@ const watcher = (runId: string, threadId: string, startedAt: number) =>
       if (outcome) return Option.some(outcome);
       if (snapshot.success.runs.length === 0 && now - startedAt > RUN_APPEARS_MS) return Option.some(failed("thread never started a turn"));
       return Option.none<TurnOutcome>();
-    });
+    }).pipe(retryDefects(at));
 
     // Resumed watchers (after a restart) keep the original deadline.
     const remaining = Math.max(0, Duration.toMillis(GIVE_UP) - ((yield* Clock.currentTimeMillis) - startedAt));
@@ -217,7 +217,7 @@ const workflowWatcher = (runId: string, workflowRunId: string, startedAt: number
         yield* store.updateRun(runId, { detail });
       }
       return Option.none<TurnOutcome>();
-    });
+    }).pipe(retryDefects(at));
 
     const outcome = yield* poll.pipe(Effect.repeat({ schedule: Schedule.spaced(WORKFLOW_POLL), until: Option.isSome }));
     if (Option.isSome(outcome)) yield* settle(runId, outcome.value, startedAt);
@@ -225,6 +225,10 @@ const workflowWatcher = (runId: string, workflowRunId: string, startedAt: number
     Effect.ensuring(Metric.modify(watchersActive, -1)),
     Effect.withSpan("completion.watchWorkflow", { attributes: { run: runId, workflow: workflowRunId } }),
   );
+
+/** A defect while reading (a snapshot T3 changed the shape of, a store error) counts as a failed read: left alone it would end the watcher and leave the run `started` for good. */
+const retryDefects = (at: Record<string, unknown>) =>
+  Effect.catchDefect((defect: unknown) => Effect.as(log.error("watcher read failed", { ...at, error: errorMessage(defect) }), Option.none<TurnOutcome>()));
 
 /** Re-attaches watchers to runs left `started` by a previous process. */
 export const resumeWatchers: Effect.Effect<void, never, CompletionServices> = Effect.gen(function* () {

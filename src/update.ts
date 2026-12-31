@@ -1,4 +1,4 @@
-import { Context, Data, Effect, Layer, Schedule, Schema } from "effect";
+import { Context, Data, type Duration, Effect, Layer, Schedule, Schema } from "effect";
 import { ChildProcessSpawner } from "effect/process";
 import { spawn } from "node:child_process";
 import { join } from "node:path";
@@ -14,6 +14,9 @@ const root = join(import.meta.dir, "..");
 
 /** How often the server fetches releases on its own; `GET /api/update?refresh=1` fetches now. */
 const CHECK_INTERVAL = "30 minutes";
+
+/** Fetching over SSH and `bun install` can take minutes on a slow connection. */
+const NETWORK_TIMEOUT = "10 minutes";
 
 /**
  * How this process gets the new code running once it is checked out:
@@ -146,11 +149,11 @@ const makeUpdater = Effect.gen(function* () {
   const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
   const provide = Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner);
   const fail = (error: { readonly message: string }) => new UpdateError({ message: error.message });
-  const run = (command: string, args: string[]) => execOk(command, args, { cwd: root }).pipe(provide, Effect.map((output) => output.stdout), Effect.mapError(fail));
+  const run = (command: string, args: string[], timeout?: Duration.Input) => execOk(command, args, { cwd: root, timeout }).pipe(provide, Effect.map((output) => output.stdout), Effect.mapError(fail));
   const git = (...args: string[]) => run("git", args);
   /** Exit code of a git command that answers with it (`merge-base --is-ancestor`, `symbolic-ref -q`). */
   const gitExit = (...args: string[]) => exec("git", args, { cwd: root }).pipe(provide, Effect.mapError(fail));
-  const install = run("bun", ["install", "--frozen-lockfile"]);
+  const install = run("bun", ["install", "--frozen-lockfile"], NETWORK_TIMEOUT);
   const running = (yield* git("rev-parse", "HEAD")).trim();
 
   const restartMode = yield* Effect.cached(
@@ -173,7 +176,7 @@ const makeUpdater = Effect.gen(function* () {
 
   const fetchFacts: Effect.Effect<Facts, UpdateError> = Effect.gen(function* () {
     // Releases are the source of truth: a tag moved upstream replaces the local one.
-    yield* git("fetch", "--quiet", "--tags", "--force", "origin");
+    yield* run("git", ["fetch", "--quiet", "--tags", "--force", "origin"], NETWORK_TIMEOUT);
     const [json, tags, dirty, head] = yield* Effect.all(
       [run("gh", ["api", "repos/{owner}/{repo}/releases?per_page=100"]), git("tag", "--points-at", running), git("status", "--porcelain", "--untracked-files=no"), branch],
       { concurrency: "unbounded" },

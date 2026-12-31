@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { Effect } from "effect";
-import { QUIET_MS, changesRequestedStreak, pausedReview, reactVerdict, refreshRun, reviewVerdict, threadOutcome } from "./completion.ts";
+import { TestClock } from "effect/testing";
+import { QUIET_MS, changesRequestedStreak, pausedReview, reactVerdict, refreshRun, reviewVerdict, threadOutcome, watchCompletion } from "./completion.ts";
 import { HANDOFF_EVENT } from "./shared.ts";
 import { SlackApiError, type SlackOrigin } from "./slack.ts";
 import { Store } from "./store.ts";
@@ -255,4 +256,24 @@ describe("refreshRun", () => {
         expect((yield* failureOf(refreshRun(skipped.id)))._tag).toBe("RunWithoutThreadError");
       }),
     ));
+});
+
+test("a watcher outlives a read that throws, and settles the run on a later one", () => {
+  const replies = [Effect.succeed({} as T3Thread), Effect.succeed(thread({ subagents: [] }))];
+  return runWith(
+    testLayer({ t3: fakeT3({ thread: () => Effect.suspend(() => replies.shift() ?? Effect.never) }) }),
+    Effect.gen(function* () {
+      yield* TestClock.setTime(T0 + QUIET_MS);
+      const store = yield* Store;
+      const started = yield* store.recordRun({
+        ruleId: "r1", ruleName: "review", deliveryId: "d1", event: "pull_request.opened", repo: "acme/widgets", source: "github", author: null,
+        status: "started", detail: "", threadId: "t1", threadUrl: "http://t3/t1", context: null, result: null, startedAt: at(0),
+      });
+      yield* watchCompletion(started);
+      yield* TestClock.adjust("5 seconds");
+      expect((yield* store.getRun(started.id))?.status).toBe("started");
+      yield* TestClock.adjust("5 seconds");
+      expect(yield* store.getRun(started.id)).toMatchObject({ status: "done", result: "Standing by for their reports." });
+    }).pipe(Effect.provide(TestClock.layer())),
+  );
 });

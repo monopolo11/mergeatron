@@ -13,6 +13,7 @@ The service is written with [Effect](https://effect.website) v4. Every dependenc
 - Shutting down (`SIGINT`/`SIGTERM`) closes that graph in reverse: the HTTP servers stop, background fibers (completion watchers, inbox polls, the Slack socket) are interrupted, the database closes.
 - `src/background.ts` supervises everything that outlives a request, so no work runs as a dangling promise. The queue advance and the stuck-PR check run on the supervisor fiber (`src/supervisor.ts`) off a queue of run events.
 - Failures are typed (`T3HttpError`, `T3RpcError`, `SlackApiError`, `InboxSourceError`, `UpdateError`, `ReviewRequestError`) and handled where they are expected.
+- Every outside call has a time limit: 30s for web APIs (`src/http.ts`), 1 minute for T3 RPCs and 10 for a launch, 2 minutes for a command (`src/exec.ts`), 10 for the updater's fetch and install.
 - Intervals and retries are `Schedule`s: the Slack socket reconnects with exponential backoff (1s doubling to 30s, jittered), watchers poll T3 every 5s for up to 3h, each inbox source polls on its own interval, and `gh`/`git` run as child processes that interruption kills.
 
 Storage is SQLite via Drizzle (`src/db/schema.ts`); `src/store.ts` wraps the synchronous queries in `Effect.sync`. Migrations in `drizzle/` run at startup. After changing the schema run `bun x drizzle-kit generate`. API payloads are Effect `Schema`s in `src/rules.ts`: decoding fills defaults, trims names and answers a bad request with the failing path.

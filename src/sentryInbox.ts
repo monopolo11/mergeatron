@@ -1,6 +1,7 @@
 import { Context, Duration, Effect, Layer, Option, Redacted } from "effect";
 import { HttpClient, HttpClientRequest } from "effect/http";
 import { AppConfig } from "./config.ts";
+import { HTTP_TIMEOUT } from "./http.ts";
 import type { InboxLabel, PolledItem } from "./inbox.ts";
 import { InboxSourceError, type InboxSourceClient } from "./inboxSource.ts";
 import { logger } from "./log.ts";
@@ -280,7 +281,13 @@ export const sentryTransport = (config: SentryConfig): Effect.Effect<SentryReque
         return yield* Effect.fail(failed(`Sentry API /api/0/${path} failed: ${body?.detail ?? response.status}`));
       }
       return { data: body, next: nextCursor(response.headers["link"] ?? null) };
-    }).pipe(Effect.catchTag("HttpClientError", (error) => Effect.fail(failed(`Sentry API failed: ${error.message}`)))) as never,
+    }).pipe(
+      Effect.timeout(HTTP_TIMEOUT),
+      Effect.catchTags({
+        HttpClientError: (error) => Effect.fail(failed(`Sentry API failed: ${error.message}`)),
+        TimeoutError: () => Effect.fail(failed(`Sentry API failed: no reply after ${HTTP_TIMEOUT}`)),
+      }),
+    ) as never,
   );
 
 /**
