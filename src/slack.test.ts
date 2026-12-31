@@ -115,7 +115,7 @@ describe("SlackSocket heartbeat", () => {
     const openConnection = (async () => Response.json({ ok: true, url })) as unknown as typeof fetch;
     const socket = Effect.gen(function* () {
       const connected = yield* SubscriptionRef.make(false);
-      yield* runSlackSocket({ appToken: "xapp-test", onEvent, connected, heartbeat: `${HEARTBEAT_MS} millis`, reconnectDelay: "10 millis" });
+      return yield* runSlackSocket({ appToken: "xapp-test", onEvent, connected, heartbeat: `${HEARTBEAT_MS} millis`, reconnectDelay: "10 millis" });
     }).pipe(Effect.provide(FetchHttpClient.layer), Effect.provideService(FetchHttpClient.Fetch, openConnection), Effect.provide(Background.layer));
     const fiber = Effect.runFork(socket);
     cleanup.push(() => Effect.runPromise(Fiber.interrupt(fiber)));
