@@ -1,5 +1,6 @@
 import { Context, Data, Deferred, Duration, Effect, Exit, Layer, Option, Queue, Redacted, Schedule, SubscriptionRef } from "effect";
 import { HttpClient, HttpClientRequest } from "effect/http";
+import { Background } from "./background.ts";
 import { AppConfig } from "./config.ts";
 import type { WebhookContext } from "./github.ts";
 import { logger } from "./log.ts";
@@ -297,7 +298,7 @@ class SlackSocketError extends Data.TaggedError("SlackSocketError")<{ readonly m
 
 export type SlackSocketOptions = {
   readonly appToken: string;
-  /** Runs for every Events API payload, in its own fiber; it must handle its own errors. */
+  /** Runs for every Events API payload, in its own background fiber; it must handle its own errors. */
   readonly onEvent: (payload: unknown) => Effect.Effect<void>;
   /** Flipped while a socket is open, for the status endpoint. */
   readonly connected: SubscriptionRef.SubscriptionRef<boolean>;
@@ -309,7 +310,9 @@ export type SlackSocketOptions = {
 /**
  * Keeps one Socket Mode connection alive and hands every Events API payload
  * to `onEvent`. Envelopes are acked before the handler runs, so the handler
- * has no deadline; Slack redelivers anything not acked within 3s. Reconnects
+ * has no deadline; Slack redelivers anything not acked within 3s. An acked
+ * event is ours alone, so its handler runs in the background and outlives the
+ * socket, which Slack closes every few hours. Reconnects
  * on Slack's periodic `disconnect`, on errors, and after the laptop wakes up:
  * a closed socket is dialed again after `reconnectDelay`, and a socket that
  * cannot be opened is retried with exponential backoff (1s doubling to 30s,
@@ -322,9 +325,10 @@ export type SlackSocketOptions = {
  *
  * Never returns; run it in a scoped fiber and close the scope to stop.
  */
-export const runSlackSocket = (options: SlackSocketOptions): Effect.Effect<never, never, HttpClient.HttpClient> =>
+export const runSlackSocket = (options: SlackSocketOptions): Effect.Effect<never, never, HttpClient.HttpClient | Background> =>
   Effect.gen(function* () {
     const client = yield* HttpClient.HttpClient;
+    const background = yield* Background;
     const heartbeat = Duration.fromInputUnsafe(options.heartbeat ?? HEARTBEAT);
 
     /** `apps.connections.open` needs the app-level token, not the bot token. */
@@ -387,7 +391,7 @@ export const runSlackSocket = (options: SlackSocketOptions): Effect.Effect<never
               break;
             case "event":
               ack(message.envelopeId);
-              yield* Effect.forkScoped(options.onEvent(message.payload));
+              yield* background.fork(options.onEvent(message.payload));
               break;
             case "other":
               if (message.envelopeId) ack(message.envelopeId);

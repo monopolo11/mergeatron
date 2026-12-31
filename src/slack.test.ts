@@ -1,7 +1,8 @@
 import { afterEach, describe, expect, test } from "bun:test";
-import { Effect, Fiber, SubscriptionRef } from "effect";
+import { Deferred, Effect, Fiber, SubscriptionRef } from "effect";
 import { FetchHttpClient } from "effect/http";
 import { createHash } from "node:crypto";
+import { Background } from "./background.ts";
 import { cleanSlackText, extractSlackContext, runSlackSocket, slackDelivery, slackEvent, slackOrigin, socketMessage, toMrkdwn, type SlackEvent } from "./slack.ts";
 
 const mention = {
@@ -110,12 +111,12 @@ describe("SlackSocket heartbeat", () => {
   });
 
   /** Points `apps.connections.open` at a local socket URL and runs the Socket Mode loop against it until the test ends. */
-  function connectTo(url: string) {
+  function connectTo(url: string, onEvent: (payload: unknown) => Effect.Effect<void> = () => Effect.void) {
     const openConnection = (async () => Response.json({ ok: true, url })) as unknown as typeof fetch;
     const socket = Effect.gen(function* () {
       const connected = yield* SubscriptionRef.make(false);
-      yield* runSlackSocket({ appToken: "xapp-test", onEvent: () => Effect.void, connected, heartbeat: `${HEARTBEAT_MS} millis`, reconnectDelay: "10 millis" });
-    }).pipe(Effect.provide(FetchHttpClient.layer), Effect.provideService(FetchHttpClient.Fetch, openConnection));
+      yield* runSlackSocket({ appToken: "xapp-test", onEvent, connected, heartbeat: `${HEARTBEAT_MS} millis`, reconnectDelay: "10 millis" });
+    }).pipe(Effect.provide(FetchHttpClient.layer), Effect.provideService(FetchHttpClient.Fetch, openConnection), Effect.provide(Background.layer));
     const fiber = Effect.runFork(socket);
     cleanup.push(() => Effect.runPromise(Fiber.interrupt(fiber)));
   }
@@ -154,6 +155,29 @@ describe("SlackSocket heartbeat", () => {
 
     await Bun.sleep(HEARTBEAT_MS * 5);
     expect(upgrades).toBe(1);
+  });
+
+  test("an acked event is handled to the end when its socket closes", async () => {
+    let upgrades = 0;
+    let handled = false;
+    const reconnected = Deferred.makeUnsafe<void>();
+    const server = Bun.serve({
+      port: 0,
+      fetch: (req, srv) => (srv.upgrade(req) ? undefined : new Response(null, { status: 400 })),
+      websocket: {
+        open(ws) {
+          // The first connection delivers one event; the handler is still busy with it when the second one opens.
+          if (++upgrades === 1) ws.send(JSON.stringify({ type: "events_api", envelope_id: "e1", payload: mention }));
+          else Deferred.doneUnsafe(reconnected, Effect.void);
+        },
+        message: (ws) => ws.close(),
+      },
+    });
+    // Not awaited: Bun never settles `stop` once the server itself closed a socket.
+    cleanup.push(() => void server.stop(true));
+    connectTo(`ws://127.0.0.1:${server.port}`, () => Effect.andThen(Deferred.await(reconnected), Effect.sync(() => (handled = true))));
+
+    await waitFor(() => handled);
   });
 });
 

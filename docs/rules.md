@@ -66,7 +66,7 @@ Each match is a run. It shows in the live log as:
 | `failed` | The thread failed, or had no result after 3 hours (which frees the PR for a new review) |
 | `skipped` | Matched but not run: own PR, PR already under review, paused |
 
-A PR gets one review at a time: while a run for it is running, further triggers for that PR (any rule, any source) are logged as skipped and, on Slack, answered with a short note. Watchers survive restarts: runs still `running` are re-polled on boot.
+A PR gets one review at a time: while a run for it is running, further triggers for that PR (any rule, any source) are logged as skipped and, on Slack, answered with a short note. Watchers survive restarts: runs still `running` are re-polled on boot, and a run the restart interrupted before its thread opened goes back to `queued` and starts again (after a day it fails instead).
 
 ### Concurrency
 

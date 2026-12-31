@@ -178,6 +178,8 @@ export type T3PullRequest = {
 };
 
 export type StartThreadInput = {
+  /** The run's id. T3 remembers the launch under it: launching again with the same key finds the same thread, not a second one. */
+  key: string;
   project: Pick<T3Project, "id" | "workspaceRoot">;
   title: string;
   prompt: string;
@@ -282,7 +284,7 @@ export type T3Shape = {
    * approval, so this goes through the `t3` CLI under `T3CODE_HOME`, which
    * signs in on its own: the T3 server must run on this machine.
    */
-  readonly startWorkflow: (input: StartWorkflowInput) => Effect.Effect<T3WorkflowRunDetail, CommandError>;
+  readonly startWorkflow: (input: StartWorkflowInput) => Effect.Effect<T3WorkflowRunDetail, CommandError | T3HttpError>;
   /** A workflow run and its steps; null when T3 has no run with that id. */
   readonly workflowRun: (runId: string) => Effect.Effect<T3WorkflowRunDetail | null, T3Error>;
   /** Where T3's web app shows a workflow run, and a thread (of this environment, or of a linked one). */
@@ -413,8 +415,10 @@ export const makeT3 = Effect.fn("T3.make")(function* (origin: string, token: str
     const worktree = input.worktree && input.baseBranch !== null;
     yield* Effect.annotateCurrentSpan({ project: input.project.id, worktree });
 
+    // Read first: a failure after T3 accepted the launch would fail the run while its thread works on, unwatched.
+    const { environmentId } = yield* environment;
     const { threadId } = yield* rpc<{ threadId: string }>("orchestration.launchThread", {
-      commandId: crypto.randomUUID(),
+      commandId: `mergeatron-${input.key}`,
       projectId: input.project.id,
       title: input.title,
       modelSelection: input.modelSelection,
@@ -441,7 +445,7 @@ export const makeT3 = Effect.fn("T3.make")(function* (origin: string, token: str
       }).pipe(Effect.catch((error) => log.warn("pull request link failed", { thread: threadId, error: error.message })));
     }
 
-    return { threadId, threadUrl: yield* threadUrl(threadId) };
+    return { threadId, threadUrl: `${origin}/${environmentId}/${threadId}` };
   });
 
   const shape: T3Shape = {
@@ -468,7 +472,8 @@ export const makeT3 = Effect.fn("T3.make")(function* (origin: string, token: str
         ...new Set(definitions.files.flatMap((file) => file.workflows.map((workflow) => workflow.replace(/@\d+$/, "")))),
       ].toSorted()),
     startWorkflow: (input) =>
-      execOk(join(t3Home, "bin", "t3"), ["workflow", "start", input.workflow, "--key", input.key, "--input", JSON.stringify(input.input), "--json", "--base-dir", t3Home]).pipe(
+      // The environment first, as in `startThread`: `workflowUrl` needs it once the workflow runs.
+      Effect.andThen(environment, execOk(join(t3Home, "bin", "t3"), ["workflow", "start", input.workflow, "--key", input.key, "--input", JSON.stringify(input.input), "--json", "--base-dir", t3Home])).pipe(
         Effect.flatMap((output) =>
           Effect.try({
             try: () => JSON.parse(output.stdout) as T3WorkflowRunDetail,

@@ -1,11 +1,11 @@
 import { describe, expect, test } from "bun:test";
-import { Effect } from "effect";
-import { runRules, startQueued } from "./handler.ts";
+import { Deferred, Effect, Fiber } from "effect";
+import { requeueLostStarts, runRules, startQueued } from "./handler.ts";
 import { itemContext, itemEvent } from "./inbox.ts";
 import { linear, pr, rule } from "./inbox.test.ts";
 import { Store } from "./store.ts";
-import type { T3Project } from "./t3.ts";
-import { fakeT3, runWith, settle, testLayer } from "./testing.ts";
+import type { StartThreadInput, T3Project } from "./t3.ts";
+import { fakeSlack, fakeT3, runWith, settle, testLayer } from "./testing.ts";
 
 const project: T3Project = { id: "p1", title: "widgets", workspaceRoot: "/w", deletedAt: null, defaultModelSelection: null, repositoryIdentity: null };
 
@@ -109,4 +109,73 @@ describe("concurrency limit", () => {
       }),
     );
   });
+});
+
+test("two deliveries of one PR open one thread, even while Slack is slow to answer a queued run's start", async () => {
+  const { slackAnswers, layer, started } = await Effect.runPromise(
+    Effect.map(Deferred.make<void>(), (slackAnswers) => {
+      const started: string[] = [];
+      const t3 = fakeT3({
+        projects: () => Effect.succeed([project]),
+        startThread: (input) => Effect.sync(() => (started.push(input.title), { threadId: `t${started.length}`, threadUrl: "http://t3/t" })),
+      });
+      return { slackAnswers, started, layer: testLayer({ t3, slack: fakeSlack({ unreact: () => Deferred.await(slackAnswers) }) }) };
+    }),
+  );
+  await runWith(
+    layer,
+    Effect.gen(function* () {
+      const store = yield* Store;
+      const limited = yield* store.createRule({ ...input, maxConcurrent: 1, projectId: "p1" });
+      const free = yield* store.createRule({ ...input, maxConcurrent: 0, projectId: "p1" });
+      const [first] = yield* runRules({ deliveryId: "d1", event: itemEvent(linear), ctx: itemContext(linear) }, [limited]);
+      yield* runRules({ deliveryId: "d2", event: itemEvent(other), ctx: { ...itemContext(other), slack_channel: "C1", slack_ts: "1.0" } }, [limited]);
+      yield* settle;
+      yield* store.updateRun(first!.id, { status: "done" });
+
+      const queue = yield* Effect.forkChild(startQueued(limited.id), { startImmediately: true });
+      const deliver = (deliveryId: string) => Effect.forkChild(runRules({ deliveryId, event: "pull_request.opened", ctx: itemContext(pr) }, [free]), { startImmediately: true });
+      const deliveries = [yield* deliver("d3"), yield* deliver("d4")];
+      yield* Deferred.succeed(slackAnswers, undefined);
+      yield* Fiber.join(queue);
+      const runs = (yield* Effect.forEach(deliveries, Fiber.join)).flat();
+      yield* settle;
+
+      expect(runs.map((run) => run.status)).toEqual(["started", "skipped"]);
+      expect(started.filter((title) => title === "review: Add widgets")).toHaveLength(1);
+    }),
+  );
+});
+
+test("a restart queues the runs it interrupted before their thread was recorded, and fails the ones it cannot start again", async () => {
+  const starts: StartThreadInput[] = [];
+  const t3 = fakeT3({
+    projects: () => Effect.succeed([project]),
+    startThread: (start) => Effect.sync(() => (starts.push(start), { threadId: "t1", threadUrl: "http://t3/t1" })),
+  });
+  await runWith(
+    testLayer({ t3 }),
+    Effect.gen(function* () {
+      const store = yield* Store;
+      const saved = yield* store.createRule({ ...input, maxConcurrent: 1, projectId: "p1" });
+      const run = { ruleId: saved.id, ruleName: saved.name, event: "pull_request.opened", repo: "acme/widgets", source: "github", author: null, status: "started", detail: "starting thread", threadId: null, threadUrl: null, context: itemContext(pr), result: null } as const;
+      const { name, skipSelfReview, projectId, workspace, model, presetId, maxConcurrent, workflow } = saved;
+      const action = { name, skipSelfReview, projectId, workspace, model, presetId, maxConcurrent, workflow, promptRefs: [{ owner: "rule" as const, id: saved.id, version: 1 }] };
+      const lost = yield* store.recordRun({ ...run, deliveryId: "d1", action });
+      const watched = yield* store.recordRun({ ...run, deliveryId: "d2", action, threadId: "t0" });
+      const handoff = yield* store.recordRun({ ...run, ruleId: "handoff", deliveryId: "d3" });
+
+      yield* requeueLostStarts();
+      expect((yield* store.getRun(lost.id))?.status).toBe("queued");
+      expect((yield* store.getRun(watched.id))?.status).toBe("started");
+      expect((yield* store.getRun(handoff.id))?.status).toBe("failed");
+
+      yield* store.updateRun(watched.id, { status: "done" });
+      yield* startQueued(saved.id);
+      yield* settle;
+      expect((yield* store.getRun(lost.id))).toMatchObject({ status: "started", threadId: "t1" });
+      // The same key as the interrupted start: T3 answers with the thread it already opened, if it did.
+      expect(starts.map((start) => start.key)).toEqual([lost.id]);
+    }),
+  );
 });

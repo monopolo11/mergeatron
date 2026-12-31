@@ -61,7 +61,7 @@ export const handoffIfStuck = Effect.fn("handoff.ifStuck")(function* (review: Ru
   yield* tell(`Automated review paused: ${rounds.length} reviews in a row requested changes. Writing a handoff document; a "second pass" mention reviews anyway.`);
 
   yield* background.fork(
-    startHandoff(review, ctx as WebhookContext, rounds).pipe(
+    startHandoff(run.id, review, ctx as WebhookContext, rounds).pipe(
       Effect.flatMap((result) =>
         Effect.gen(function* () {
           yield* log.info("handoff thread started", { ...at, thread: result.threadId });
@@ -71,7 +71,6 @@ export const handoffIfStuck = Effect.fn("handoff.ifStuck")(function* (review: Ru
       ),
       Effect.catchCause((cause) =>
         Effect.gen(function* () {
-          if (Cause.hasInterruptsOnly(cause)) return;
           const detail = errorMessage(Cause.squash(cause));
           yield* log.error("handoff failed to start", { ...at, error: detail });
           yield* store.updateRun(run.id, { status: "failed", detail });
@@ -84,7 +83,7 @@ export const handoffIfStuck = Effect.fn("handoff.ifStuck")(function* (review: Ru
 });
 
 /** Opens the handoff thread in the project and workspace of the rule that ran the last review. */
-const startHandoff = (review: Run, ctx: WebhookContext, rounds: Run[]) =>
+const startHandoff = (runId: string, review: Run, ctx: WebhookContext, rounds: Run[]) =>
   Effect.gen(function* () {
     const store = yield* Store;
     const rule = yield* store.getRule(review.ruleId);
@@ -92,6 +91,7 @@ const startHandoff = (review: Run, ctx: WebhookContext, rounds: Run[]) =>
     const project = yield* findProject(rule, ctx.repo);
     if (!project) return yield* Effect.fail(new HandoffError({ message: `no T3 project for ${ctx.repo}` }));
     return yield* openThread(rule, project, ctx, {
+      key: runId,
       title: `Handoff: ${ctx.pr_title ?? ctx.pr_url ?? ctx.repo}`,
       prompt: handoffPrompt((yield* store.getSettings()).handoffPrompt, ctx, rounds),
     });

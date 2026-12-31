@@ -10,7 +10,7 @@ import { Database } from "./src/db/index.ts";
 import { copyLegacyDatabase } from "./src/db/legacy.ts";
 import { errorMessage } from "./src/errors.ts";
 import { eventKey, extractContext, verifySignature } from "./src/github.ts";
-import { dispatchPrompt, handleDelivery, runRules, startQueued, type HandlerServices } from "./src/handler.ts";
+import { dispatchPrompt, handleDelivery, requeueLostStarts, runRules, startQueued, type HandlerServices } from "./src/handler.ts";
 import { itemContext, itemEvent, type InboxResponse } from "./src/inbox.ts";
 import { logger, loggerLayer } from "./src/log.ts";
 import { makeMcpHandler, type McpServices } from "./src/mcp.ts";
@@ -79,6 +79,12 @@ const api = HttpRouter.use((router) =>
         Effect.provide(services),
       );
     const body = HttpServerRequest.schemaBodyJson;
+    /**
+     * For routes that start or change work: finish even when the client hangs
+     * up (GitHub does after 10s, a browser when its tab closes), which would
+     * otherwise interrupt them halfway.
+     */
+    const finish = { uninterruptible: true };
     const param = (name: string) => Effect.map(HttpRouter.params, (params) => params[name] ?? "");
 
     yield* router.add(
@@ -132,6 +138,7 @@ const api = HttpRouter.use((router) =>
           const model = project.defaultModelSelection ?? settings.model;
           const started = yield* Effect.result(
             t3.startThread({
+              key: run.id,
               project,
               title: "Orchestrator connection test",
               prompt,
@@ -152,6 +159,7 @@ const api = HttpRouter.use((router) =>
           return json(started.success, 201);
         }),
       ),
+      finish,
     );
 
     /** The running build and the release it would update to on the configured channel; `?refresh=1` fetches releases now. POST checks out the release, installs and restarts. */
@@ -178,6 +186,7 @@ const api = HttpRouter.use((router) =>
           return json(result);
         }),
       ),
+      finish,
     );
 
     /** The running commit and, given `from` (a commit an earlier run started from), the commits and first-time contributors since. */
@@ -309,6 +318,7 @@ const api = HttpRouter.use((router) =>
           return json(runs.flat(), 201);
         }),
       ),
+      finish,
     );
 
     yield* router.add("GET", "/api/prompts", route(Effect.map(listPresets(), json)));
@@ -340,6 +350,7 @@ const api = HttpRouter.use((router) =>
           return json(yield* saveRule(yield* param("id"), yield* body(RuleUpdate)));
         }),
       ),
+      finish,
     );
     yield* router.add(
       "DELETE",
@@ -392,6 +403,7 @@ const api = HttpRouter.use((router) =>
           return json(yield* poller.runAutomations(yield* poller.list(), { armed: false, ruleId: rule.id }), 201);
         }),
       ),
+      finish,
     );
 
     /**
@@ -436,8 +448,9 @@ const api = HttpRouter.use((router) =>
           return json(yield* rescheduleResume(yield* param("instanceId"), resumeAt));
         }),
       ),
+      finish,
     );
-    yield* router.add("DELETE", "/api/queue/pauses/:instanceId", route(Effect.as(Effect.flatMap(param("instanceId"), resumeProvider), HttpServerResponse.empty({ status: 204 }))));
+    yield* router.add("DELETE", "/api/queue/pauses/:instanceId", route(Effect.as(Effect.flatMap(param("instanceId"), resumeProvider), HttpServerResponse.empty({ status: 204 }))), finish);
 
     yield* router.add("GET", "/api/runs", route(Effect.map(store.listRuns(), json)));
     /** The runs page: summaries matching its filters, one run in full, rating a run and deleting it (see src/runHistory.ts). */
@@ -460,7 +473,7 @@ const api = HttpRouter.use((router) =>
     /** PRs linked to the run's thread, read from T3 again (see src/runPullRequests.ts). */
     yield* router.add("GET", "/api/runs/:id/pull-requests", route(Effect.map(Effect.flatMap(param("id"), syncPullRequests), json)));
     /** Reads the run's thread in T3 again, for a thread rescued by hand after the run settled (see refreshRun). */
-    yield* router.add("POST", "/api/runs/:id/refresh", route(Effect.map(Effect.flatMap(param("id"), refreshRun), json)));
+    yield* router.add("POST", "/api/runs/:id/refresh", route(Effect.map(Effect.flatMap(param("id"), refreshRun), json)), finish);
     yield* router.add("DELETE", "/api/runs/:id", route(Effect.as(Effect.flatMap(param("id"), deleteRun), HttpServerResponse.empty({ status: 204 }))));
     yield* router.add(
       "PUT",
@@ -525,6 +538,7 @@ const api = HttpRouter.use((router) =>
           return json(yield* handleDelivery({ deliveryId, event, ctx }), 202);
         }),
       ),
+      finish,
     );
 
     yield* router.add(
@@ -537,6 +551,7 @@ const api = HttpRouter.use((router) =>
           return json(delivery, 202);
         }),
       ),
+      finish,
     );
   }),
 );
@@ -679,7 +694,9 @@ const servicesLayer = Layer.mergeAll(
   Updater.layer,
   Usage.layer,
 ).pipe(Layer.provideMerge(Layer.mergeAll(AppConfig.layer, platformLayer)));
-const appLayer = Layer.mergeAll(Poller.layer, slackSocketLayer).pipe(Layer.provideMerge(Sentry.layer), Layer.provideMerge(servicesLayer));
+/** Below everything that triggers runs (Slack, the poller, the API), so it only sees runs of the previous process. */
+const recoveryLayer = Layer.effectDiscard(requeueLostStarts());
+const appLayer = Layer.mergeAll(Poller.layer, slackSocketLayer).pipe(Layer.provide(recoveryLayer), Layer.provideMerge(Sentry.layer), Layer.provideMerge(servicesLayer));
 
 const mainLayer = Layer.mergeAll(httpLayer, mcpLayer, supervisorLayer, startupLayer, telemetryLayer).pipe(Layer.provide(appLayer), Layer.provide(loggerLayer));
 

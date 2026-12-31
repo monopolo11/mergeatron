@@ -18,7 +18,7 @@ function setup() {
   });
   // No T3 projects: runs are recorded as started, then skipped in the background.
   const t3 = fakeT3({ projects: () => Effect.succeed([]) });
-  const pulls = fakePulls({ details: (ctx) => Effect.succeed({ ...ctx, pr_title: "Add widgets" }), merged: () => Effect.sync(() => merged.value) });
+  const pulls = fakePulls({ details: (ctx) => Effect.as(Effect.yieldNow, { ...ctx, pr_title: "Add widgets" }), merged: () => Effect.sync(() => merged.value) });
   const layer = testLayer({ slack, t3, pulls });
   // Agents may only post to the review channel or a rule's channel; these tests use #reviews.
   const withRule = Effect.flatMap(Store, (store) =>
@@ -68,6 +68,20 @@ describe("review requests", () => {
           ["slack.second_pass", "2", "1.0"],
           ["slack.second_pass", "3", "1.0"],
         ]);
+      }),
+    );
+  });
+
+  test("a request retried while the first still runs posts once", async () => {
+    const { layer, withRule, posts } = setup();
+    await runWith(
+      layer,
+      Effect.gen(function* () {
+        yield* withRule;
+        const request = Effect.result(Effect.andThen(Effect.yieldNow, requestReview({ prUrl: PR })));
+        const results = yield* Effect.all([request, request], { concurrency: "unbounded" });
+        expect(results.map((result) => result._tag).toSorted()).toEqual(["Failure", "Success"]);
+        expect(posts).toHaveLength(1);
       }),
     );
   });

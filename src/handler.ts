@@ -51,9 +51,11 @@ const deliveries = Metric.counter("orchestrator_deliveries_total", { incremental
 const runsRecorded = Metric.counter("orchestrator_runs_total", { incremental: true, description: "Runs recorded, by initial status" });
 
 /**
- * Queue decisions (count the rule's running threads, record the run, start
- * the next queued one) happen one at a time, so two deliveries deciding
- * together never overshoot a rule's limit.
+ * Queue decisions (is the PR or issue busy, how many threads does the rule
+ * run, record the run, start the next queued one) happen one at a time, so two
+ * deliveries deciding together never open two threads for one PR or overshoot
+ * a rule's limit. Only store calls run while it is held: a Slack or T3 call
+ * here would stall every other delivery.
  */
 const scheduling = Semaphore.makeUnsafe(1);
 
@@ -182,22 +184,24 @@ export const runRules = Effect.fn("handler.runRules")(function* (delivery: Deliv
         action: actionOf(rule, promptRefs),
       })
       .pipe(Effect.tap(() => Metric.update(Metric.withAttributes(runsRecorded, { status }), 1)));
+  type Decision = { runs: Run[]; notices: SlackNotice[] };
   const skipAll = (detail: string, thread: Thread, alreadyRunning: boolean) =>
-    Effect.gen(function* () {
-      const runs = yield* Effect.forEach(matched, (rule) => record(rule, "skipped", detail, thread));
-      yield* notifySlack(delivery.ctx, { status: "skipped", detail, alreadyRunning });
-      return runs;
-    });
+    Effect.map(
+      Effect.forEach(matched, (rule) => record(rule, "skipped", detail, thread)),
+      (runs): Decision => ({ runs, notices: [{ status: "skipped", detail, alreadyRunning }] }),
+    );
 
   const what = repo && prNumber ? `${repo}#${prNumber}` : (delivery.ctx.issue_url ?? null);
-  if (what) {
+  /** Skips or defers the whole delivery when its PR or issue is busy or paused; null when the rules may start. */
+  const holdBack = Effect.gen(function* () {
+    if (!what) return null;
     if (repo && prNumber) yield* withPreviousReview(delivery.ctx, repo, prNumber);
     const active = repo && prNumber ? yield* store.activeRunForPullRequest(repo, prNumber) : yield* store.activeRunForIssue(what);
     if (active) {
       const busy = { ...at, rules: matched.map((rule) => rule.name).join(", "), thread: active.threadId };
       if (source === "poll" && !(repo && prNumber)) {
         yield* log.info("deferred to a later poll: thread already running", busy);
-        return [] as Run[];
+        return { runs: [], notices: [] } satisfies Decision;
       }
       yield* log.info("skipped: thread already running", busy);
       return yield* skipAll(`review already running for ${what} (${active.ruleName})`, { threadId: active.threadId, threadUrl: active.threadUrl }, true);
@@ -209,31 +213,31 @@ export const runRules = Effect.fn("handler.runRules")(function* (delivery: Deliv
       const detail = `automated review of ${what} is paused: ${paused.rounds} reviews in a row requested changes. See the handoff, or ask for a second pass to review anyway`;
       return yield* skipAll(detail, { threadId: paused.handoff?.threadId ?? null, threadUrl: paused.handoff?.threadUrl ?? null }, false);
     }
-  }
+    return null;
+  });
 
   // Shared by every matched rule and evaluated once, lazily: unmatched deliveries cost nothing.
   const context = yield* Effect.cached(delivery.complete ? delivery.complete(delivery.ctx) : Effect.succeed(delivery.ctx));
 
-  const runs: Run[] = [];
-  for (const rule of matched) {
-    const decision = yield* Semaphore.withPermits(scheduling, 1)(
-      Effect.gen(function* () {
-        const running = rule.maxConcurrent > 0 ? yield* store.countRuns(rule.id, "started") : 0;
-        if (rule.maxConcurrent > 0 && running >= rule.maxConcurrent) {
-          const detail = `queued: ${running} of ${rule.maxConcurrent} threads running`;
-          return { queued: true as const, running, run: yield* record(rule, "queued", detail, NO_THREAD) };
-        }
-        return { queued: false as const, running, run: yield* record(rule, "started", "starting thread", NO_THREAD) };
-      }),
-    );
-    const run = decision.run;
-    const runAt = { ...at, rule: rule.name, run: run.id };
-    if (decision.queued) {
-      yield* log.info("rule matched, queued", { ...runAt, running: decision.running, limit: rule.maxConcurrent });
-      // Complete the context now so the queued start has everything, and the author shows while it waits.
-      yield* background.fork(Effect.flatMap(context, (ctx) => store.updateRun(run.id, { context: ctx, author: runAuthor(ctx) })));
-      yield* notifySlack(delivery.ctx, { status: "queued", detail: run.detail });
-    } else {
+  const decide = Effect.gen(function* () {
+    const held = yield* holdBack;
+    if (held) return held;
+    const decision: Decision = { runs: [], notices: [] };
+    for (const rule of matched) {
+      const running = rule.maxConcurrent > 0 ? yield* store.countRuns(rule.id, "started") : 0;
+      const queued = rule.maxConcurrent > 0 && running >= rule.maxConcurrent;
+      const run = yield* queued
+        ? record(rule, "queued", `queued: ${running} of ${rule.maxConcurrent} threads running`, NO_THREAD)
+        : record(rule, "started", "starting thread", NO_THREAD);
+      decision.runs.push(run);
+      const runAt = { ...at, rule: rule.name, run: run.id };
+      if (queued) {
+        yield* log.info("rule matched, queued", { ...runAt, running, limit: rule.maxConcurrent });
+        // Complete the context now so the queued start has everything, and the author shows while it waits.
+        yield* background.fork(Effect.flatMap(context, (ctx) => store.updateRun(run.id, { context: ctx, author: runAuthor(ctx) })));
+        decision.notices.push({ status: "queued", detail: run.detail });
+        continue;
+      }
       yield* log.info("rule matched, starting thread", runAt);
       yield* background.fork(
         Effect.gen(function* () {
@@ -243,13 +247,17 @@ export const runRules = Effect.fn("handler.runRules")(function* (delivery: Deliv
           const result = yield* startThreadForRule(actionOf(rule, promptRefs), ctx, run.id);
           yield* finishStart(run, delivery.ctx, result, runAt);
         }).pipe(
-          Effect.catchCause((cause) => (Cause.hasInterruptsOnly(cause) ? Effect.void : failStart(run, delivery.ctx, Cause.squash(cause), runAt))),
+          Effect.catchCause((cause) => failStart(run, delivery.ctx, Cause.squash(cause), runAt)),
           Effect.withSpan("handler.startThread", { attributes: { rule: rule.name, run: run.id } }),
         ),
       );
     }
-    runs.push(run);
-  }
+    return decision;
+  });
+
+  // Uninterruptible: a caller that goes away (GitHub hangs up after 10s) must not leave a run recorded but never started.
+  const { runs, notices } = yield* Effect.uninterruptible(Semaphore.withPermits(scheduling, 1)(decide));
+  yield* Effect.forEach(notices, (notice) => notifySlack(delivery.ctx, notice), { discard: true });
   return runs;
 });
 
@@ -345,17 +353,40 @@ export const startQueued = Effect.fn("handler.startQueued")(function* (ruleId: s
         yield* store.updateRun(next.id, { status: "started", detail: "starting thread" });
         yield* log.info("queued run starting", at);
         const origin = slackOrigin(ctx);
-        if (origin) yield* Effect.ignore(slack.unreact(origin, QUEUED_REACTION));
         yield* background.fork(
-          startThreadForRule(action, ctx, next.id).pipe(
+          (origin ? Effect.ignore(slack.unreact(origin, QUEUED_REACTION)) : Effect.void).pipe(
+            Effect.andThen(startThreadForRule(action, ctx, next.id)),
             Effect.flatMap((result) => finishStart(next, ctx, result, at)),
-            Effect.catchCause((cause) => (Cause.hasInterruptsOnly(cause) ? Effect.void : failStart(next, ctx, Cause.squash(cause), at))),
+            Effect.catchCause((cause) => failStart(next, ctx, Cause.squash(cause), at)),
             Effect.withSpan("handler.startThread", { attributes: { rule: next.ruleName, run: next.id } }),
           ),
         );
       }
     }),
-  );
+  ).pipe(Effect.uninterruptible);
+});
+
+/** Lost starts older than this fail instead of starting: nobody expects yesterday's review to open a thread now. */
+const LOST_START_MAX_AGE_MS = 24 * 60 * 60_000;
+
+/**
+ * Puts back in the queue the runs a stopped process left `started` with no
+ * thread or workflow recorded. Nothing watches those, so each would hold its
+ * PR and a slot of its rule forever. Starts are keyed by run id (see
+ * StartThreadInput), so one T3 had already accepted finds its thread again
+ * instead of opening a second. Runs without a rule's action (handoffs,
+ * connection tests) and old ones fail. Runs once at startup, before any
+ * trigger can record a run.
+ */
+export const requeueLostStarts = Effect.fn("handler.requeueLostStarts")(function* () {
+  const store = yield* Store;
+  const now = yield* Clock.currentTimeMillis;
+  const lost = (yield* store.listUnsettledRuns()).filter((run) => !run.threadId && !run.workflowRunId);
+  for (const run of lost) {
+    const restart = now - Date.parse(run.createdAt) < LOST_START_MAX_AGE_MS && (yield* store.getRunAction(run.id)) !== null;
+    yield* log.warn(restart ? "start interrupted by a restart, queued again" : "start interrupted by a restart, failed", { run: run.id, rule: run.ruleName });
+    yield* store.updateRun(run.id, restart ? { status: "queued", detail: "queued: a restart interrupted its start" } : { status: "failed", detail: "a restart interrupted its start" });
+  }
 });
 
 /**
@@ -414,6 +445,7 @@ const startThreadForRule = (rule: RunAction, ctx: WebhookContext, runId: string)
     if (!bodies) return skipped("no prompt version to start the thread with");
     const branched = yield* withProjectBranch(rule, project, ctx);
     const started = yield* openThread(rule, project, branched.ctx, {
+      key: runId,
       title: `${rule.name}: ${ctx.pr_title ?? ctx.issue_title ?? ctx.slack_text ?? ctx.webhook ?? ctx.repo}`,
       prompt: renderTemplate(joinPrompts(bodies), branched.ctx),
     });
@@ -489,7 +521,7 @@ export const openThread = (
   rule: Pick<Rule, "workspace" | "model">,
   project: T3Project,
   ctx: WebhookContext,
-  message: { title: string; prompt: string },
+  message: { key: string; title: string; prompt: string },
 ): Effect.Effect<Extract<StartResult, { status: "started" }>, T3Error, Store | T3> =>
   Effect.gen(function* () {
     const store = yield* Store;
@@ -501,6 +533,7 @@ export const openThread = (
 
     const model = threadModel(rule, project, settings);
     const thread = yield* t3.startThread({
+      key: message.key,
       project,
       title: message.title.slice(0, 120),
       prompt: message.prompt,
@@ -526,6 +559,8 @@ export const openThread = (
     };
   });
 
+type SlackNotice = { status: "queued" | "started" | "skipped" | "failed"; detail: string; alreadyRunning?: boolean };
+
 /**
  * Acknowledges a Slack-triggered run on the triggering message: ⏳ while it
  * waits for capacity, eyes while it runs, a threaded note if it never did, ⏩
@@ -534,7 +569,7 @@ export const openThread = (
  */
 const notifySlack = (
   ctx: WebhookContext,
-  result: { status: "queued" | "started" | "skipped" | "failed"; detail: string; alreadyRunning?: boolean },
+  result: SlackNotice,
 ): Effect.Effect<void, never, SlackClient | Store> =>
   Effect.gen(function* () {
     const origin = slackOrigin(ctx);

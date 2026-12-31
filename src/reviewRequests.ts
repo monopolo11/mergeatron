@@ -1,4 +1,4 @@
-import { Data, Effect } from "effect";
+import { Data, Effect, Semaphore } from "effect";
 import { assertChannelAllowed } from "./channels.ts";
 import type { WebhookContext } from "./github.ts";
 import { handleDelivery, type HandlerServices } from "./handler.ts";
@@ -39,6 +39,9 @@ export type ReviewRound = {
   automated_review: string[];
 };
 
+/** One request at a time: an agent that retries while its first call still runs must find that request, not post a second. */
+const requesting = Semaphore.makeUnsafe(1);
+
 /** Posts the first review request for a PR and opens its tracked thread. Without `mentions` it tags the default reviewers from Settings. */
 export const requestReview = Effect.fn("review.request")(function* (ask: ReviewAsk & { channel?: string }) {
   const store = yield* Store;
@@ -68,7 +71,7 @@ export const requestReview = Effect.fn("review.request")(function* (ask: ReviewA
 
   const automated = yield* startReview("slack.message", { ...ctx, slack_channel: posted.channel, slack_ts: posted.ts, slack_text: text, review_round: "1" });
   return round(request, automated);
-});
+}, Semaphore.withPermits(requesting, 1));
 
 /**
  * Asks for another review in the PR's tracked thread and starts the next
